@@ -187,6 +187,10 @@ extern void swap_entry_point_command(
     struct entry_point_command *ep,
     enum NXByteOrder target_byte_sex);
 
+extern void swap_fileset_entry_command(
+    struct fileset_entry_command *lc,
+    enum NXByteOrder target_byte_sex);
+
 extern void swap_source_version_command(
     struct source_version_command *sv,
     enum NXByteOrder target_byte_sex);
