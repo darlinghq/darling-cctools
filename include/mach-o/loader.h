@@ -322,6 +322,7 @@ struct load_command {
 #define LC_BUILD_VERSION 0x32 /* build for platform min OS version */
 #define LC_DYLD_EXPORTS_TRIE (0x33 | LC_REQ_DYLD) /* used with linkedit_data_command, payload is trie */
 #define LC_DYLD_CHAINED_FIXUPS (0x34 | LC_REQ_DYLD) /* used with linkedit_data_command */
+#define LC_FILESET_ENTRY (0x35 | LC_REQ_DYLD) /* used with fileset_entry_command */
 
 /*
  * A variable length string in a load command is represented by an lc_str
@@ -1572,6 +1573,19 @@ struct note_command {
     char	data_owner[16];	/* owner name for this LC_NOTE */
     uint64_t	offset;		/* file offset of this data */
     uint64_t	size;		/* length of data region */
+};
+
+/*
+ * A fileset (kernel collection) holds several Mach-O files; an LC_FILESET_ENTRY command in the
+ * outer header names one of them and gives its address and file offset.
+ */
+struct fileset_entry_command {
+    uint32_t	cmd;		/* LC_FILESET_ENTRY */
+    uint32_t	cmdsize;	/* includes the entry_id string */
+    uint64_t	vmaddr;		/* memory address of the entry */
+    uint64_t	fileoff;	/* file offset of the entry */
+    union lc_str entry_id;	/* the entry's id */
+    uint32_t	reserved;
 };
 
 #endif /* _MACHO_LOADER_H_ */
