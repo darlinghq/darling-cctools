@@ -24,7 +24,8 @@ set(libmacho_sources
 )
 
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libmacho.dylib")
-add_circular(macho FAT
+add_circular(macho FAT PPC PPC_STRICT
+	PPC_SIBLINGS system_kernel system_c system_malloc system_pthread platform system_dyld compiler_rt
 	SOURCES
 		${libmacho_sources}
 	SIBLINGS
