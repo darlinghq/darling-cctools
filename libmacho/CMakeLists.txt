@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.13)
 
 add_definitions(-DHAVE_STDINT_H=1)
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -nostdinc -D__DARWIN_UNIX03 -fPIC -w")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -nostdinc -D__DARWIN_UNIX03 -fPIC -fblocks -w")
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -nostdlib -Wl,-bind_at_load")
 
 set(libmacho_sources
@@ -21,6 +21,7 @@ set(libmacho_sources
 	slot_name.c
 	sparc_swap.c
 	swap.c
+	utils.c
 )
 
 set(DYLIB_INSTALL_NAME "/usr/lib/system/libmacho.dylib")
