@@ -454,4 +454,213 @@ int macho_for_each_slice(const char *path,
 	return ret;
 }
 
+struct best_slice_state {
+	cpu_type_t host_type;
+	cpu_subtype_t host_sub;
+	int best_grade;
+	const struct mach_header *best_mh;
+	uint64_t best_off;
+	size_t best_sz;
+};
+
+static bool is_loadable_filetype(uint32_t filetype) {
+	return filetype == MH_EXECUTE || filetype == MH_DYLIB ||
+	       filetype == MH_BUNDLE || filetype == MH_DYLINKER;
+}
+
+static bool is_loadable_platform(const struct mach_header *slice, const struct mach_header *hdr) {
+	size_t hdr_size = (hdr->magic == MH_MAGIC_64)
+		? sizeof(struct mach_header_64)
+		: sizeof(struct mach_header);
+	const uint8_t *ptr = (const uint8_t *)slice + hdr_size;
+	bool saw_platform = false;
+	bool platform_ok = false;
+
+	for (uint32_t i = 0; i < hdr->ncmds; i++) {
+		struct load_command lc;
+		memcpy(&lc, ptr, sizeof(lc));
+		if (lc.cmd == LC_BUILD_VERSION) {
+			struct build_version_command bvc;
+			memcpy(&bvc, ptr, sizeof(bvc));
+			saw_platform = true;
+			if (bvc.platform == PLATFORM_MACOS ||
+			    (hdr->filetype == MH_EXECUTE && bvc.platform == PLATFORM_MACCATALYST))
+				platform_ok = true;
+		} else if (lc.cmd == LC_VERSION_MIN_MACOSX) {
+			saw_platform = true;
+			platform_ok = true;
+		} else if (lc.cmd == LC_VERSION_MIN_IPHONEOS ||
+		           lc.cmd == LC_VERSION_MIN_TVOS ||
+		           lc.cmd == LC_VERSION_MIN_WATCHOS) {
+			saw_platform = true;
+		}
+		ptr += lc.cmdsize;
+	}
+
+	return !saw_platform || platform_ok;
+}
+
+static int grade_slice_for_host(cpu_type_t host_type, cpu_subtype_t host_sub,
+                                cpu_type_t ct, cpu_subtype_t cs_masked) {
+	if (host_type == 0 || ct != host_type)
+		return 0;
+
+	if (host_type == CPU_TYPE_ARM64) {
+		if (host_sub == CPU_SUBTYPE_ARM64E) {
+			if (cs_masked == CPU_SUBTYPE_ARM64E)
+				return 2;
+			if (cs_masked == CPU_SUBTYPE_ARM64_ALL || cs_masked == CPU_SUBTYPE_ARM64_V8)
+				return 1;
+			return 0;
+		}
+		if (cs_masked == CPU_SUBTYPE_ARM64_ALL || cs_masked == CPU_SUBTYPE_ARM64_V8)
+			return 2;
+		if (cs_masked == host_sub)
+			return 2;
+		return 0;
+	}
+
+	if (host_type == CPU_TYPE_X86_64) {
+		if (host_sub == CPU_SUBTYPE_X86_64_H) {
+			if (cs_masked == CPU_SUBTYPE_X86_64_H)
+				return 2;
+			if (cs_masked == CPU_SUBTYPE_X86_64_ALL)
+				return 1;
+			return 0;
+		}
+		return (cs_masked == host_sub) ? 2 : 0;
+	}
+
+	if (host_type == CPU_TYPE_I386) {
+		if (cs_masked == host_sub)
+			return 2;
+		if (cs_masked == CPU_SUBTYPE_I386_ALL)
+			return 1;
+		return 0;
+	}
+
+	if (cs_masked == host_sub)
+		return 2;
+	if (cs_masked == 0)
+		return 1;
+	return 0;
+}
+
+static void pick_best_slice(const struct mach_header *slice, uint64_t off,
+                            size_t sz, bool *stop, void *ctx) {
+	struct best_slice_state *st = (struct best_slice_state *)ctx;
+	struct mach_header hdr;
+	memcpy(&hdr, slice, sizeof(hdr));
+
+	uint32_t expected_magic = (st->host_type & CPU_ARCH_ABI64) ? MH_MAGIC_64 : MH_MAGIC;
+	if (hdr.magic != expected_magic)
+		return;
+	if (!is_loadable_filetype(hdr.filetype))
+		return;
+	if (!is_loadable_platform(slice, &hdr))
+		return;
+
+	cpu_subtype_t cs_masked = hdr.cpusubtype & (cpu_subtype_t)~CPU_SUBTYPE_MASK;
+	int grade = grade_slice_for_host(st->host_type, st->host_sub, hdr.cputype, cs_masked);
+	if (grade > st->best_grade) {
+		st->best_grade = grade;
+		st->best_mh = slice;
+		st->best_off = off;
+		st->best_sz = sz;
+		if (grade == 2)
+			*stop = true;
+	}
+}
+
+static void detect_host_arch(cpu_type_t *out_type, cpu_subtype_t *out_sub) {
+	cpu_type_t host_type = 0;
+	cpu_subtype_t host_sub = 0;
+
+	const struct mach_header *main_mh = (const struct mach_header *)_dyld_get_image_header(0);
+	if (main_mh != NULL) {
+		uint32_t magic;
+		memcpy(&magic, main_mh, sizeof(magic));
+		if (magic == MH_MAGIC || magic == MH_MAGIC_64) {
+			struct mach_header main_hdr;
+			memcpy(&main_hdr, main_mh, sizeof(main_hdr));
+			host_type = main_hdr.cputype;
+			host_sub = main_hdr.cpusubtype & (cpu_subtype_t)~CPU_SUBTYPE_MASK;
+		}
+	}
+
+	const NXArchInfo *local = NXGetLocalArchInfo();
+	if (local != NULL) {
+		cpu_type_t ltype = local->cputype;
+		cpu_subtype_t lsub = local->cpusubtype & (cpu_subtype_t)~CPU_SUBTYPE_MASK;
+		NXFreeArchInfo(local);
+		if (host_type == 0) {
+#if defined(__x86_64__)
+			if (ltype == CPU_TYPE_I386)
+				ltype = CPU_TYPE_X86_64;
+#endif
+			host_type = ltype;
+			host_sub = lsub;
+		} else if (host_type == CPU_TYPE_X86_64 &&
+		           (ltype == CPU_TYPE_X86_64 || ltype == CPU_TYPE_I386) &&
+		           lsub == CPU_SUBTYPE_X86_64_H) {
+			host_sub = CPU_SUBTYPE_X86_64_H;
+		}
+	}
+
+	if (host_type == 0) {
+#if defined(__arm64__)
+		host_type = CPU_TYPE_ARM64;
+		host_sub = CPU_SUBTYPE_ARM64_ALL;
+#elif defined(__x86_64__)
+		host_type = CPU_TYPE_X86_64;
+		host_sub = CPU_SUBTYPE_X86_64_ALL;
+#elif defined(__i386__)
+		host_type = CPU_TYPE_I386;
+		host_sub = CPU_SUBTYPE_I386_ALL;
+#endif
+	}
+
+	*out_type = host_type;
+	*out_sub = host_sub;
+}
+
+__attribute__((visibility("default")))
+int macho_best_slice_in_fd(int fd,
+	void (^bestSlice)(const struct mach_header *slice, uint64_t sliceFileOffset, size_t sliceSize)) {
+	void *mapping = NULL;
+	size_t file_size = 0;
+	int ret = map_fd(fd, &mapping, &file_size);
+	if (ret != 0)
+		return ret;
+
+	struct best_slice_state st;
+	memset(&st, 0, sizeof(st));
+	detect_host_arch(&st.host_type, &st.host_sub);
+
+	ret = visit_slices_mapped((const uint8_t *)mapping, file_size, pick_best_slice, &st);
+	if (ret == 0) {
+		if (st.best_grade == 0) {
+			ret = EBADARCH;
+		} else if (bestSlice != NULL) {
+			bestSlice(st.best_mh, st.best_off, st.best_sz);
+		}
+	}
+
+	munmap(mapping, file_size);
+	return ret;
+}
+
+__attribute__((visibility("default")))
+int macho_best_slice(const char *path,
+	void (^bestSlice)(const struct mach_header *slice, uint64_t sliceFileOffset, size_t sliceSize)) {
+	if (path == NULL)
+		return EINVAL;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+		return errno;
+	int ret = macho_best_slice_in_fd(fd, bestSlice);
+	close(fd);
+	return ret;
+}
+
 #endif /* __BLOCKS__ */
