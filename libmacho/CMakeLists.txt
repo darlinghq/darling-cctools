@@ -37,5 +37,8 @@ add_circular(macho FAT PPC PPC_STRICT
 
 include(darling_static_lib)
 add_darling_static_library(macho_static SOURCES $<TARGET_OBJECTS:macho_obj>)
+if (DARLING_PPC)
+	darling_ppc_static_library(macho_static SOURCES ${libmacho_sources})
+endif ()
 
 install(TARGETS macho DESTINATION libexec/darling/usr/lib/system)
