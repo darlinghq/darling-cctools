@@ -47,10 +47,27 @@
 #undef VALID_THREAD_STATE_FLAVOR
 #include <mach/m88k/thread_status.h>
 #include <mach/i860/thread_status.h>
+#include <machine/types.h> /* Get basic integer types for thread_status.h which get blocked by defining *MACHTYPES_H_ */
+#if defined (__i386__) || defined (__x86_64__)
 #include <mach/i386/thread_status.h>
+#else
+#define __x86_64__
+#define _I386_MACHTYPES_H_ /* Suppress duplicate type errors */
+#include <mach/i386/thread_status.h>
+#undef _I386_MACHTYPES_H_
+#undef __x86_64__
+#endif
 #include <mach/hppa/thread_status.h>
 #include <mach/sparc/thread_status.h>
+#if defined (__arm__) || defined (__arm64__)
 #include <mach/arm/thread_status.h>
+#else
+#define __arm__
+#define _ARM_MACHTYPES_H_ /* Suppress duplicate type errors */
+#include <mach/arm/thread_status.h>
+#undef _ARM_MACHTYPES_H_
+#undef __arm__
+#endif
 #include <mach-o/nlist.h>
 #include <mach-o/reloc.h>
 #include <mach-o/ranlib.h>
@@ -383,6 +400,10 @@ __private_extern__ void swap_source_version_command(
 
 __private_extern__ void swap_note_command(
     struct note_command *nc,
+    enum byte_sex target_byte_sex);
+
+__private_extern__ void swap_fileset_entry_command(
+    struct fileset_entry_command *lc,
     enum byte_sex target_byte_sex);
 
 __private_extern__ void swap_build_version_command(

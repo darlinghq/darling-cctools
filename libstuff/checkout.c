@@ -22,6 +22,7 @@
  */
 #ifndef RLD
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <xar/xar.h>
 #include "stuff/ofile.h"
@@ -85,17 +86,34 @@ struct object *object)
     struct dylib_command *dl_id;
 
 	/*
-	 * Set up the symtab load command field and link edit segment feilds in
+	 * Set up the symtab load command field and link edit segment fields in
 	 * the object structure.
 	 */
 	object->st = NULL;
 	object->dyst = NULL;
 	object->hints_cmd = NULL;
+	object->code_sig_cmd = NULL;
+	object->split_info_cmd = NULL;
+	object->func_starts_info_cmd = NULL;
+	object->data_in_code_cmd = NULL;
+	object->atom_info_cmd = NULL;
+	object->code_sign_drs_cmd = NULL;
+	object->link_opt_hint_cmd = NULL;
+	object->dyld_info = NULL;
+	object->dyld_exports_trie = NULL;
+	object->dyld_chained_fixups = NULL;
+	object->function_variants = NULL;
+	object->function_variant_fixups = NULL;
+	object->encryption_info_command = NULL;
+	object->encryption_info_command64 = NULL;
 	object->seg_bitcode = NULL;
 	object->seg_bitcode64 = NULL;
 	object->seg_linkedit = NULL;
 	object->seg_linkedit64 = NULL;
-	object->code_sig_cmd = NULL;
+	object->notes = NULL;
+	object->nnote = 0;
+        object->lazyLoads = NULL;
+        object->nlazyLoads = 0;
 	dl_id = NULL;
 	lc = object->load_commands;
 	if(object->mh != NULL){
@@ -137,6 +155,19 @@ struct object *object)
 			"LC_SEGMENT_SPLIT_INFO load command): ");
 		object->split_info_cmd = (struct linkedit_data_command *)lc;
 	    }
+	    else if(lc->cmd == LC_LAZY_LOAD_DYLIB_INFO){
+		if(object->lazyLoads == NULL) {
+		    object->lazyLoads = (struct LazyLoadCommandAndData*)malloc(sizeof(struct LazyLoadCommandAndData));
+		    object->nlazyLoads = 0;
+		}
+		else {
+		    object->lazyLoads = (struct LazyLoadCommandAndData*)realloc(object->lazyLoads, sizeof(struct LazyLoadCommandAndData)*(object->nlazyLoads+1));
+		}
+		object->lazyLoads[object->nlazyLoads].lc = (struct linkedit_data_command*)lc;
+		object->lazyLoads[object->nlazyLoads].data = NULL;
+		object->lazyLoads[object->nlazyLoads].dataSize = 0;
+		object->nlazyLoads++;
+	    }
 	    else if(lc->cmd == LC_FUNCTION_STARTS){
 		if(object->func_starts_info_cmd != NULL)
 		    fatal_arch(arch, member, "malformed file (more than one "
@@ -149,6 +180,27 @@ struct object *object)
 		    fatal_arch(arch, member, "malformed file (more than one "
 			"LC_DATA_IN_CODE load command): ");
 		object->data_in_code_cmd =
+			(struct linkedit_data_command *)lc;
+	    }
+	    else if(lc->cmd == LC_ATOM_INFO){
+		if(object->atom_info_cmd != NULL)
+			fatal_arch(arch, member, "malformed file (more than one "
+			"LC_ATOM_INFO load command): ");
+		object->atom_info_cmd =
+			(struct linkedit_data_command *)lc;
+	    }
+	    else if(lc->cmd == LC_FUNCTION_VARIANTS){
+		if(object->function_variants != NULL)
+			fatal_arch(arch, member, "malformed file (more than one "
+			"LC_FUNCTION_VARIANTS load command): ");
+		object->function_variants =
+			(struct linkedit_data_command *)lc;
+	    }
+	    else if(lc->cmd == LC_FUNCTION_VARIANT_FIXUPS){
+		if(object->function_variant_fixups != NULL)
+			fatal_arch(arch, member, "malformed file (more than one "
+			"LC_FUNCTION_VARIANT_FIXUPS load command): ");
+		object->function_variant_fixups =
 			(struct linkedit_data_command *)lc;
 	    }
 	    else if(lc->cmd == LC_DYLIB_CODE_SIGN_DRS){
@@ -183,7 +235,21 @@ struct object *object)
 		    fatal_arch(arch, member, "malformed file (more than one "
 			       "LC_DYLD_CHAINED_FIXUPS load command): ");
 		object->dyld_chained_fixups =
-		(struct linkedit_data_command *)lc;
+		    (struct linkedit_data_command *)lc;
+	    }
+	    else if (lc->cmd == LC_ENCRYPTION_INFO) {
+		if (object->encryption_info_command != NULL)
+		    fatal_arch(arch, member, "malformed file (more than one "
+			       "LC_ENCRYPTION_INFO load command): ");
+		object->encryption_info_command =
+		    (struct encryption_info_command*)lc;
+	    }
+	    else if (lc->cmd == LC_ENCRYPTION_INFO_64) {
+		if (object->encryption_info_command64 != NULL)
+		    fatal_arch(arch, member, "malformed file (more than one "
+			       "LC_ENCRYPTION_INFO_64 load command): ");
+		object->encryption_info_command64 =
+		    (struct encryption_info_command_64*)lc;
 	    }
 	    else if(lc->cmd == LC_SEGMENT){
 		sg = (struct segment_command *)lc;
@@ -224,6 +290,13 @@ struct object *object)
 		    fatal_arch(arch, member, "malformed file (name.offset of "
 			"load command %u extends past the end of the load "
 			"command): ", i);
+	    }
+	    else if (lc->cmd == LC_NOTE) {
+		object->notes =
+		    (struct note_command**)
+		    realloc(object->notes, sizeof(struct note_command*) *
+			    (object->nnote + 1));
+		object->notes[object->nnote++] = (struct note_command*)lc;
 	    }
 	    lc = (struct load_command *)((char *)lc + lc->cmdsize);
 	}
@@ -446,18 +519,40 @@ struct object *object)
 	}
 	if(object->dyld_chained_fixups != NULL){
 	    /* dyld_chained_fixups starts at beginning of __LINKEDIT */
-	    if (object->dyld_chained_fixups->dataoff != offset)
+	    if (object->dyld_chained_fixups->dataoff != 0) {
+		if (object->dyld_chained_fixups->dataoff != offset)
 		    order_error(arch, member, "dyld chained fixups "
 			"out of place");
-	    offset = object->dyld_chained_fixups->dataoff +
-	    		object->dyld_chained_fixups->datasize;
+		offset = object->dyld_chained_fixups->dataoff +
+			 object->dyld_chained_fixups->datasize;
+	    }
 	}
 	if(object->dyld_exports_trie != NULL){
-	    if (object->dyld_exports_trie->dataoff != offset)
+	    if (object->dyld_exports_trie->dataoff != 0) {
+                if (object->dyld_exports_trie->dataoff != offset)
 		    order_error(arch, member, "dyld exports trie "
 			"out of place");
-	    offset = object->dyld_exports_trie->dataoff +
-	    		object->dyld_exports_trie->datasize;
+		offset = object->dyld_exports_trie->dataoff +
+			 object->dyld_exports_trie->datasize;
+	    }
+	}
+	if(object->function_variants != NULL){
+	    if (object->function_variants->dataoff != 0) {
+		if (object->function_variants->dataoff != offset)
+		    order_error(arch, member, "function variants "
+			"out of place");
+		offset = object->function_variants->dataoff +
+			 object->function_variants->datasize;
+	    }
+	}
+	if(object->function_variant_fixups != NULL){
+	    if (object->function_variant_fixups->dataoff != 0) {
+		if (object->function_variant_fixups->dataoff != offset)
+		    order_error(arch, member, "function variants "
+			"out of place");
+		offset = object->function_variant_fixups->dataoff +
+			 object->function_variant_fixups->datasize;
+	    }
 	}
 	if(object->dyst->nlocrel != 0){
 	    if(object->dyst->locreloff != offset)
@@ -472,6 +567,11 @@ struct object *object)
 		order_error(arch, member, "split info data out of place");
 	    offset += object->split_info_cmd->datasize;
 	}
+	if(object->nlazyLoads != 0){
+	    for(uint32_t i=0; i <object->nlazyLoads; ++i){
+		offset += object->lazyLoads[i].lc->datasize;
+	    }
+	}
 	if(object->func_starts_info_cmd != NULL){
 	    if(object->func_starts_info_cmd->dataoff != 0 &&
 	       object->func_starts_info_cmd->dataoff != offset)
@@ -483,6 +583,12 @@ struct object *object)
 	       object->data_in_code_cmd->dataoff != offset)
 		order_error(arch, member, "data in code info out of place");
 	    offset += object->data_in_code_cmd->datasize;
+	}
+	if(object->atom_info_cmd != NULL){
+		if(object->atom_info_cmd->dataoff != 0 &&
+		   object->atom_info_cmd->dataoff != offset)
+		order_error(arch, member, "atom info out of place");
+		offset += object->atom_info_cmd->datasize;
 	}
 	if(object->code_sign_drs_cmd != NULL){
 	    if(object->code_sign_drs_cmd->dataoff != 0 &&

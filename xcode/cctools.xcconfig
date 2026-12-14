@@ -30,9 +30,23 @@
 //   apple_version.c file.
 //
 //   RC_ProjectSourceVersion is used to set libmacho's current version number.
-CURRENT_PROJECT_VERSION = ${RC_ProjectNameAndSourceVersion}
+CURRENT_PROJECT_VERSION = ${RC_ProjectName}-${RC_ProjectSourceVersion}
 RC_ProjectNameAndSourceVersion = cctools-localbuild
 RC_ProjectSourceVersion = 1
+
+// CCTB_IS_TRUE_ is a utility for normalizing boolean values within xcconfig
+// files, where values from Xcode and XBS may use different values for TRUE and
+// FALSE. CCTB_IS_TRUE represents TRUE as "YES" and FALSE as (NULL). Usage is:
+//
+//   CCTB_FLAG = ${CCTB_IS_TRUE_${XBS_FLAG}}
+//
+// TODO: Consider representing FALSE as "NO".
+
+CCTB_IS_TRUE_    =
+CCTB_IS_TRUE_0   =
+CCTB_IS_TRUE_NO  =
+CCTB_IS_TRUE_1   = YES
+CCTB_IS_TRUE_YES = YES
 
 // cctools builds are heavily dependent on context and configuration from B&I
 // build train settings. To ease project maintenance, all of the RC_ variables
@@ -40,16 +54,17 @@ RC_ProjectSourceVersion = 1
 // we can easily audit what settings are used by cctools and easily change the
 // project as these values are added or removed.
 
-CCTB_MACOS    = ${RC_MACOS}    // YES or (NULL)
-CCTB_IOS      = ${RC_IPHONE}   // YES or (NULL)
-CCTB_WATCHOS  = ${RC_WATCH}    // YES or (NULL)
-CCTB_TVOS     = ${RC_APPLETV}  // YES or (NULL)
-CCTB_BRIDGEOS = ${RC_BRIDGE}   // YES or (NULL)
-CCTB_XCODE    = ${RC_DEVTOOLS} // YES or (NULL)
+CCTB_MACOS     = ${CCTB_IS_TRUE_${RC_MACOS}}    // YES or (NULL)
+CCTB_IOS       = ${CCTB_IS_TRUE_${RC_IPHONE}}   // YES or (NULL)
+CCTB_WATCHOS   = ${CCTB_IS_TRUE_${RC_WATCH}}    // YES or (NULL)
+CCTB_TVOS      = ${CCTB_IS_TRUE_${RC_APPLETV}}  // YES or (NULL)
+CCTB_BRIDGEOS  = ${CCTB_IS_TRUE_${RC_BRIDGE}}   // YES or (NULL)
+CCTB_XCODE     = ${CCTB_IS_TRUE_${RC_DEVTOOLS}} // YES or (NULL)
+CCTB_DRIVERKIT = ${CCTB_IS_TRUE_${DRIVERKIT}}   // YES or (NULL)
 
-CCTB_PROJECT  = ${RC_ProjectName}
-CCTB_PROJVERS = ${RC_ProjectNameAndSourceVersion}
-CCTB_VERSION  = ${RC_ProjectSourceVersion}
+CCTB_PROJECT   = ${RC_ProjectName}
+CCTB_PROJVERS  = ${RC_ProjectNameAndSourceVersion}
+CCTB_VERSION   = ${RC_ProjectSourceVersion}
 
 // Currently B&I will set INSTALL_LOCATION before building cctools in order
 // to control the location of cctools at build time. Ideally the install
@@ -67,20 +82,16 @@ CCTB_VERSION  = ${RC_ProjectSourceVersion}
 // This avoids embedding large, unwieldy tables of values in our value names.
 // Instead, we build a number of small, unwieldy tables ...
 //
-// MDT TODO: Should we use TOOLCHAIN_INSTALL_DIR instead of DT_TOOLCHAIN_DIR?
-//
-//     <rdar://problem/20656765> Drive tools projects to adopt TOOLCHAIN_INSTALL_DIR instead of DT_TOOLCHAIN_DIR
-//     <rdar://problem/20656786> Set TOOLCHAIN_INSTALL_DIR in additional to DT_TOOLCHAIN_DIR for specifying toolchain install path
 
 // second level (build train) CCTOOLS_LOCATION lookups:
-CCTOOLS_LOCATION2_TOOLS_FOR_MAC_OR_DT_YES   = ${DT_VARIANT}${DT_TOOLCHAIN_DIR}
+CCTOOLS_LOCATION2_TOOLS_FOR_MAC_OR_DT_YES   = $(DT_VARIANT)/$(TOOLCHAIN_INSTALL_DIR)
 CCTOOLS_LOCATION2_OFILES_SIM_FOR_BRIDGE_YES = ${DEVELOPER_DIR}/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator${IPHONE_SDK_MARKETING_VERSION}.sdk
 
 // first level (build alias) CCTOOLS_LOCATION lookups:
 CCTOOLS_LOCATION1_cctools            = ${CCTOOLS_LOCATION2_TOOLS_FOR_MAC_OR_DT_${CCTB_MACOS}${CCTB_XCODE}}
 CCTOOLS_LOCATION1_cctools_ofiles_driverkit = ${DRIVERKITROOT}
 CCTOOLS_LOCATION1_cctools_ofiles_Sim = ${CCTOOLS_LOCATION2_OFILES_SIM_FOR_BRIDGE_${CCTB_BRIDGEOS}}
-CCTOOLS_LOCATION1_cctools_sdk        = ${DT_VARIANT}${DT_TOOLCHAIN_DIR}
+CCTOOLS_LOCATION1_cctools_sdk        = $(DT_VARIANT)/$(TOOLCHAIN_INSTALL_DIR)
 
 // abstract assignment of CCTOOLS_LOCATION:
 CCTOOLS_LOCATION = ${CCTOOLS_LOCATION1_${CCTB_PROJECT}}
@@ -109,7 +120,11 @@ HEADER_SEARCH_PATHS = include/**
 
 INSTALL_MODE_FLAG = a=rX
 
+CCTB_XCODE_DEFINE_YES = -DCCTB_XCODE
+
 // cctools provides its own overrides for certain CoreOS headers. Clang will
 // complain quite loudly about this particular situation, and so the warning is
 // disabled here. 
-OTHER_CFLAGS = -Wno-ambiguous-macro
+OTHER_CFLAGS = -Wno-ambiguous-macro -Wformat-nonliteral ${CCTB_XCODE_DEFINE_${CCTB_XCODE}}
+
+STRIP_STYLE = debugging

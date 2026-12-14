@@ -39,6 +39,10 @@
 #endif /* LTO_SUPPORT */
 #include "stuff/write64.h"
 
+#ifdef CODEDIRECTORY_SUPPORT
+#include "code_directory.h"
+#endif /* CODEDIRECTORY_SUPPORT */
+
 static void copy_new_symbol_info(
     char *p,
     uint32_t *size,
@@ -55,7 +59,8 @@ static void make_table_of_contents(
     enum bool sort_toc,
     enum bool commons_in_toc,
     enum bool force_64bit_toc,
-    enum bool library_warnings);
+    enum bool library_warnings,
+    enum bool deterministic);
 
 static enum bool toc_symbol(
     struct nlist *symbol,
@@ -121,6 +126,7 @@ enum bool sort_toc,
 enum bool commons_in_toc,
 enum bool force_64bit_toc,
 enum bool library_warnings,
+enum bool deterministic,
 uint32_t *throttle)
 {
     uint32_t fsync;
@@ -159,7 +165,7 @@ uint32_t *throttle)
 	 * places that write archives to allow testing and comparing
 	 * things for exact binary equality.
 	 */
-	if (getenv("ZERO_AR_DATE") == NULL) {
+	if (deterministic) {
 	    toc_time = time(NULL);
 	} else {
 	    toc_time = 0;
@@ -167,8 +173,8 @@ uint32_t *throttle)
 #endif /* !defined(__OPENSTEP__) */
 
 	writeout_to_mem(archs, narchs, output, (void **)&file, &file_size,
-                        sort_toc, commons_in_toc, force_64bit_toc,
-			library_warnings, &seen_archive);
+			sort_toc, commons_in_toc, force_64bit_toc,
+			library_warnings, deterministic, &seen_archive);
 
 	/*
 	 * Create the output file.  The unlink() is done to handle the problem
@@ -351,10 +357,11 @@ enum bool sort_toc,
 enum bool commons_in_toc,
 enum bool force_64bit_toc,
 enum bool library_warnings,
+enum bool deterministic,
 enum bool *seen_archive)
 {
     uint32_t i, j, k, pad, size;
-    uint64_t file_size, offset;
+    uint64_t file_size, offset, full_size;
     uint32_t i32;
     uint64_t i64;
     enum byte_sex target_byte_sex, host_byte_sex;
@@ -372,7 +379,7 @@ enum bool *seen_archive)
     uint32_t ncmds;
     enum bool swapped;
 
-	/* 
+	/*
 	 * If filename is NULL, we use a dummy file name.
 	 */
 	if(filename == NULL)
@@ -388,10 +395,12 @@ enum bool *seen_archive)
 	 * places that write archives to allow testing and comparing
 	 * things for exact binary equality.
 	 */
-	if (getenv("ZERO_AR_DATE") != NULL)
+	if (deterministic) {
 	    toc_time = 0;
-	else
+	}
+	else {
 	    toc_time = time(0) + 5;
+	}
 
 	fat_arch = NULL; /* here to quite compiler maybe warning message */
 	fat_arch64 = NULL;
@@ -430,7 +439,7 @@ enum bool *seen_archive)
 		*seen_archive = TRUE;
 		make_table_of_contents(archs + i, filename, toc_time, sort_toc,
 				       commons_in_toc, force_64bit_toc,
-				       library_warnings);
+				       library_warnings, deterministic);
 		archs[i].library_size += SARMAG + archs[i].toc_size;
 		if(archs[i].fat_arch64 != NULL)
 		    file_size = rnd(file_size, 1 << archs[i].fat_arch64->align);
@@ -451,14 +460,31 @@ enum bool *seen_archive)
 		}
 	    }
 	    else if(archs[i].type == OFILE_Mach_O){
-		size = archs[i].object->object_size
-		       - archs[i].object->input_sym_info_size
-		       + archs[i].object->output_new_content_size
-		       + archs[i].object->output_sym_info_size;
+            full_size = (uint64_t)archs[i].object->object_size
+                      - (uint64_t)archs[i].object->input_sym_info_size
+                      + (uint64_t)archs[i].object->output_new_content_size
+                      + (uint64_t)archs[i].object->output_sym_info_size;
+            if(full_size > UINT_MAX){
+            error("file too large to create because the size "
+                  "of output for file %s exceeds 32-bits ",
+                  archs[i].file_name);
+            return;
+            }
+            size = (uint32_t)full_size;
 		if(archs[i].fat_arch64 != NULL)
 		    file_size = rnd(file_size, 1 << archs[i].fat_arch64->align);
 		else if(archs[i].fat_arch != NULL)
 		    file_size = rnd(file_size, 1 << archs[i].fat_arch->align);
+#ifdef CODEDIRECTORY_SUPPORT
+		/*
+		 * If this file is being re-signed during writeout, adjust the
+		 * size to account for the new signature.
+		 */
+		if (archs[i].object->output_codedir) {
+		    size +=
+			codedir_datasize_delta(archs[i].object->output_codedir);
+		}
+#endif /* CODEDIRECTORY_SUPPORT */
 		file_size += size;
 		if(archs[i].fat_arch64 != NULL)
 		    archs[i].fat_arch64->size = size;
@@ -589,12 +615,12 @@ enum bool *seen_archive)
 		if(library_warnings == TRUE && archs[i].ntocs == 0){
 		    if(narchs > 1 ||
 		       archs[i].fat_arch != NULL || archs[i].fat_arch64 != NULL)
-			warning("warning library: %s for architecture: %s the "
+			warning("archive library: %s for architecture: %s the "
 			        "table of contents is empty (no object file "
 			        "members in the library)", filename,
 			         archs[i].fat_arch_name);
 		    else
-			warning("warning for library: %s the table of contents "
+			warning("archive library: %s the table of contents "
 				"is empty (no object file members in the "
 				"library)", filename);
 		}
@@ -896,11 +922,21 @@ enum bool *seen_archive)
 		if(archs[i].object->output_sym_info_size == 0 &&
 		   archs[i].object->input_sym_info_size == 0){
 		    size = archs[i].object->object_size;
+#ifdef CODEDIRECTORY_SUPPORT
+		    /*
+		     * This binary is going to be re-signed, and the final
+		     * output may be smaller than the input object size.
+		     * writeout() needs to readjust the size of the file here.
+		     */
+		    if (archs[i].object->output_codedir) {
+			size=codedir_filesize(archs[i].object->output_codedir);
+		    }
+#endif /* CODEDIRECTORY_SUPPORT */
 		    memcpy(p, archs[i].object->object_addr, size);
 		}
 		else{
-		    size = archs[i].object->object_size
-			   - archs[i].object->input_sym_info_size;
+		    size = archs[i].object->object_size -
+			archs[i].object->input_sym_info_size;
 		    memcpy(p, archs[i].object->object_addr, size);
 		    if(archs[i].object->output_new_content_size != 0){
 			memcpy(p + size, archs[i].object->output_new_content,
@@ -912,6 +948,22 @@ enum bool *seen_archive)
 				archs[i].object->hints_cmd,
 				archs[i].object);
 		}
+#ifdef CODEDIRECTORY_SUPPORT
+		/*
+		 * If this file is being re-signed during writeout, the time
+		 * of judgement is at hand.
+		 */
+		if (archs[i].object->output_codedir) {
+		    struct codedir* codedir = archs[i].object->output_codedir;
+		    uint32_t cssize = codedir_datasize(codedir);
+		    size = (size + 15) & (-16); // 16-byte align code signature in output
+		    codedir_write(codedir, p, p + size, size + cssize);
+		    size += cssize;
+
+		    codedir_free(codedir);
+		    archs[i].object->output_codedir = NULL;
+		}
+#endif /* CODEDIRECTORY_SUPPORT */
 	    }
 	    else{ /* archs[i].type == OFILE_UNKNOWN */
 		memcpy(p, archs[i].unknown_addr, archs[i].unknown_size);
@@ -947,6 +999,15 @@ struct twolevel_hints_command *old_hints_cmd,
 struct object *object)
 {
 	if(old_dyst != NULL){
+	    uint32_t output_indirectsym_pad = object->input_indirectsym_pad;
+
+	    /*
+	     * As a hack, clear the output_indirectsym_pad if there are no
+	     * indirect symbols.
+	     */
+	    if (object->dyst && object->dyst->nindirectsyms == 0)
+		output_indirectsym_pad = 0;
+
 	    if(object->output_dyld_info_size != 0){
 		if(object->output_dyld_info != NULL)
 		    memcpy(p + *size, object->output_dyld_info,
@@ -965,6 +1026,18 @@ struct object *object)
 			   object->output_dyld_exports_trie_data_size);
 		*size += object->output_dyld_exports_trie_data_size;
 	    }
+	    if(object->output_function_variants_data_size != 0){
+		if(object->output_function_variants_data != NULL)
+		    memcpy(p + *size, object->output_function_variants_data,
+			   object->output_function_variants_data_size);
+		*size += object->output_function_variants_data_size;
+	    }
+	    if(object->output_function_variant_fixups_data_size != 0){
+		if(object->output_function_variant_fixups_data != NULL)
+		    memcpy(p + *size, object->output_function_variant_fixups_data,
+			   object->output_function_variant_fixups_data_size);
+		*size += object->output_function_variant_fixups_data_size;
+	    }
 	    memcpy(p + *size, object->output_loc_relocs,
 		   dyst->nlocrel * sizeof(struct relocation_info));
 	    *size += dyst->nlocrel *
@@ -974,6 +1047,13 @@ struct object *object)
 		    memcpy(p + *size, object->output_split_info_data,
 			   object->output_split_info_data_size);
 		*size += object->output_split_info_data_size;
+	    }
+	    if(object->nlazyLoads != 0){
+		for(uint32_t i=0; i < object->nlazyLoads; ++i){
+		    memcpy(p + *size, object->lazyLoads[i].data,
+			   object->lazyLoads[i].dataSize);
+		    *size += object->lazyLoads[i].dataSize;
+		}
 	    }
 	    if(object->output_func_start_info_data_size != 0){
 		if(object->output_func_start_info_data != NULL)
@@ -987,6 +1067,12 @@ struct object *object)
 			   object->output_data_in_code_info_data_size);
 		*size += object->output_data_in_code_info_data_size;
 	    }
+		if(object->output_atom_info_data_size != 0){
+		if(object->output_atom_info_data != NULL)
+			memcpy(p + *size, object->output_atom_info_data,
+			   object->output_atom_info_data_size);
+		*size += object->output_atom_info_data_size;
+		}
 	    if(object->output_code_sign_drs_info_data_size != 0){
 		if(object->output_code_sign_drs_info_data != NULL)
 		    memcpy(p + *size, object->output_code_sign_drs_info_data,
@@ -1024,7 +1110,7 @@ struct object *object)
 	    memcpy(p + *size, object->output_indirect_symtab,
 		   dyst->nindirectsyms * sizeof(uint32_t));
 	    *size += dyst->nindirectsyms * sizeof(uint32_t) +
-		     object->input_indirectsym_pad;
+		     output_indirectsym_pad;
 	    memcpy(p + *size, object->output_tocs,
 		   object->output_ntoc *sizeof(struct dylib_table_of_contents));
 	    *size += object->output_ntoc *
@@ -1045,18 +1131,6 @@ struct object *object)
 		   object->output_nextrefsyms * sizeof(struct dylib_reference));
 	    *size += object->output_nextrefsyms *
 		     sizeof(struct dylib_reference);
-	    memcpy(p + *size, object->output_strings,
-		   object->output_strings_size);
-	    *size += object->output_strings_size;
-	    memset(p + *size, '\0', object->output_strings_size_pad);
-	    *size += object->output_strings_size_pad;
-	    if(object->output_code_sig_data_size != 0){
-		*size = (uint32_t)rnd(*size, 16);
-		if(object->output_code_sig_data != NULL)
-		    memcpy(p + *size, object->output_code_sig_data,
-			   object->output_code_sig_data_size);
-		*size += object->output_code_sig_data_size;
-	    }
 	}
 	else{
 	    if(object->output_func_start_info_data_size != 0){
@@ -1071,6 +1145,12 @@ struct object *object)
 			   object->output_data_in_code_info_data_size);
 		*size += object->output_data_in_code_info_data_size;
 	    }
+		if(object->output_atom_info_data_size != 0){
+		if(object->output_atom_info_data != NULL)
+			memcpy(p + *size, object->output_atom_info_data,
+			   object->output_atom_info_data_size);
+		*size += object->output_atom_info_data_size;
+		}
 	    if(object->output_link_opt_hint_info_data_size != 0){
 		if(object->output_link_opt_hint_info_data != NULL)
 		    memcpy(p + *size, object->output_link_opt_hint_info_data,
@@ -1089,19 +1169,29 @@ struct object *object)
 		*size += object->output_nsymbols *
 			 sizeof(struct nlist_64);
 	    }
-	    memcpy(p + *size, object->output_strings,
-		   object->output_strings_size);
-	    *size += object->output_strings_size;
-	    memset(p + *size, '\0', object->output_strings_size_pad);
-	    *size += object->output_strings_size_pad;
-	    if(object->output_code_sig_data_size != 0){
-		*size = (uint32_t)rnd(*size, 16);
-		if(object->output_code_sig_data != NULL)
-		    memcpy(p + *size, object->output_code_sig_data,
-			   object->output_code_sig_data_size);
-		*size += object->output_code_sig_data_size;
-	    }
 	}
+	memcpy(p + *size, object->output_strings,
+	       object->output_strings_size);
+	*size += object->output_strings_size;
+	memset(p + *size, '\0', object->output_strings_size_pad);
+	*size += object->output_strings_size_pad;
+#ifdef CODEDIRECTORY_SUPPORT
+	/*
+	 * If we are re-signing the binary, we don't need to copy the
+	 * output_code_sig_data.
+	 */
+	if (!object->output_codedir) {
+#endif /* CODEDIRECTORY_SUPPORT */
+	if(object->output_code_sig_data_size != 0){
+	    *size = (uint32_t)rnd(*size, 16);
+	    if(object->output_code_sig_data != NULL)
+		memcpy(p + *size, object->output_code_sig_data,
+		       object->output_code_sig_data_size);
+	    *size += object->output_code_sig_data_size;
+	}
+#ifdef CODEDIRECTORY_SUPPORT
+	}
+#endif /* CODEDIRECTORY_SUPPORT */
 }
 
 /*
@@ -1118,7 +1208,8 @@ time_t toc_time,
 enum bool sort_toc,
 enum bool commons_in_toc,
 enum bool force_64bit_toc,
-enum bool library_warnings)
+enum bool library_warnings,
+enum bool deterministic)
 {
     uint32_t i, j, k, r, s, nsects;
     struct member *member;
@@ -1138,6 +1229,8 @@ enum bool library_warnings)
     struct section *section;
     struct section_64 *section64;
     uint32_t ncmds;
+    uid_t uid;
+    gid_t gid;
 
 	symbols = NULL; /* here to quite compiler maybe warning message */
 	symbols64 = NULL;
@@ -1548,10 +1641,20 @@ enum bool library_warnings)
 	    }
 	}
 
-	numask = 0;
-	oumask = umask(numask);
-	toc_mode = S_IFREG | (0666 & ~oumask);
-	(void)umask(oumask);
+	if (deterministic) {
+	    toc_mode = S_IFREG | 0644;
+	    uid = 0;
+	    gid = 0;
+	    toc_time = 0; /* just in case */
+	}
+	else {
+	    numask = 0;
+	    oumask = umask(numask);
+	    toc_mode = S_IFREG | (0666 & ~oumask);
+	    (void)umask(oumask);
+	    uid = getuid();
+	    gid = getgid();
+	}
 
 	sprintf((char *)(&arch->toc_ar_hdr), "%-*s%-*ld%-*u%-*u%-*o%-*ld",
 	   (int)sizeof(arch->toc_ar_hdr.ar_name),
@@ -1559,9 +1662,9 @@ enum bool library_warnings)
 	   (int)sizeof(arch->toc_ar_hdr.ar_date),
 	       toc_time,
 	   (int)sizeof(arch->toc_ar_hdr.ar_uid),
-	       (unsigned short)getuid(),
+	       (unsigned short)uid,
 	   (int)sizeof(arch->toc_ar_hdr.ar_gid),
-	       (unsigned short)getgid(),
+	       (unsigned short)gid,
 	   (int)sizeof(arch->toc_ar_hdr.ar_mode),
 	       (unsigned int)toc_mode,
 	   (int)sizeof(arch->toc_ar_hdr.ar_size),
@@ -1767,4 +1870,138 @@ const char *format, ...)
         fprintf(stderr, "\n");
 	va_end(ap);
 }
+
+/*
+ * reset_load_command_pointers walks object's load command buffer and resets
+ * all of object's load command index pointers. If a load command is not
+ * found, its corresponding index pointer will be set to NULL.
+ */
+__private_extern__
+void
+reset_load_command_pointers(
+struct object* object)
+{
+    struct load_command *lc;
+    uint32_t i, ncmds;
+
+    if(object->mh != NULL) {
+	ncmds = object->mh->ncmds;
+    } else {
+	ncmds = object->mh64->ncmds;
+    }
+
+    object->st = NULL;
+    object->dyst = NULL;
+    object->hints_cmd = NULL;
+    object->cs = NULL;
+    object->seg_bitcode = NULL;
+    object->seg_bitcode64 = NULL;
+    object->seg_linkedit = NULL;
+    object->seg_linkedit64 = NULL;
+    object->code_sig_cmd = NULL;
+    object->split_info_cmd = NULL;
+    object->func_starts_info_cmd = NULL;
+    object->data_in_code_cmd = NULL;
+    object->atom_info_cmd = NULL;
+    object->code_sign_drs_cmd = NULL;
+    object->link_opt_hint_cmd = NULL;
+    object->dyld_info = NULL;
+    object->dyld_exports_trie = NULL;
+    object->dyld_chained_fixups = NULL;
+	object->function_variants = NULL;
+	object->function_variant_fixups = NULL;
+    object->encryption_info_command = NULL;
+    object->encryption_info_command64 = NULL;
+    /* TODO: Consider sections, sections64, notes */
+
+    lc = object->load_commands;
+    for(i = 0; i < ncmds; i++){
+	switch(lc->cmd){
+	    case LC_SYMTAB:
+		object->st = (struct symtab_command *)lc;
+		break;
+	    case LC_DYSYMTAB:
+		object->dyst = (struct dysymtab_command *)lc;
+		break;
+	    case LC_TWOLEVEL_HINTS:
+		object->hints_cmd = (struct twolevel_hints_command *)lc;
+		break;
+	    case LC_PREBIND_CKSUM:
+		object->cs = (struct prebind_cksum_command *)lc;
+		break;
+	    case LC_SEGMENT:
+	    {
+		struct segment_command *sg;
+		sg = (struct segment_command *)lc;
+		if(strcmp(sg->segname, SEG_LINKEDIT) == 0)
+		    object->seg_linkedit = sg;
+		else if (strcmp(sg->segname, "__LLVM") == 0)
+		    object->seg_bitcode = sg;
+	    }
+		break;
+	    case LC_SEGMENT_64:
+	    {
+		struct segment_command_64 *sg;
+		sg = (struct segment_command_64 *)lc;
+		if(strcmp(sg->segname, SEG_LINKEDIT) == 0)
+		    object->seg_linkedit64 = sg;
+		else if (strcmp(sg->segname, "__LLVM") == 0)
+		    object->seg_bitcode64 = sg;
+	    }
+		break;
+	    case LC_CODE_SIGNATURE:
+		object->code_sig_cmd = (struct linkedit_data_command *)lc;
+		break;
+	    case LC_SEGMENT_SPLIT_INFO:
+		object->split_info_cmd = (struct linkedit_data_command *)lc;
+		break;
+	    case LC_FUNCTION_STARTS:
+		object->func_starts_info_cmd =
+		    (struct linkedit_data_command *)lc;
+		break;
+	    case LC_DATA_IN_CODE:
+		object->data_in_code_cmd =
+		    (struct linkedit_data_command *)lc;
+		break;
+		case LC_ATOM_INFO:
+		object->atom_info_cmd =
+			(struct linkedit_data_command *)lc;
+		break;
+	    case LC_DYLIB_CODE_SIGN_DRS:
+		object->code_sign_drs_cmd =
+		    (struct linkedit_data_command *)lc;
+		break;
+	    case LC_LINKER_OPTIMIZATION_HINT:
+		object->link_opt_hint_cmd =
+		    (struct linkedit_data_command *)lc;
+		break;
+	    case LC_DYLD_INFO_ONLY:
+	    case LC_DYLD_INFO:
+		object->dyld_info = (struct dyld_info_command *)lc;
+		break;
+	    case LC_DYLD_EXPORTS_TRIE:
+		object->dyld_exports_trie = (struct linkedit_data_command*)lc;
+		break;
+	    case LC_DYLD_CHAINED_FIXUPS:
+		object->dyld_chained_fixups = (struct linkedit_data_command*)lc;
+		break;
+	    case LC_FUNCTION_VARIANTS:
+	   	object->function_variants = (struct linkedit_data_command*)lc;
+		break;
+	    case LC_FUNCTION_VARIANT_FIXUPS:
+		object->function_variant_fixups = (struct linkedit_data_command*)lc;
+		break;
+	    case LC_ENCRYPTION_INFO:
+		object->encryption_info_command =
+		    (struct encryption_info_command*)lc;
+		break;
+	    case LC_ENCRYPTION_INFO_64:
+		object->encryption_info_command64 =
+		    (struct encryption_info_command_64*)lc;
+		break;
+	}
+	lc = (struct load_command *)((char *)lc + lc->cmdsize);
+    }
+}
+
 #endif /* !defined(RLD) */

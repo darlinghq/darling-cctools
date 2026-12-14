@@ -39,13 +39,39 @@ exit &main();
 
 ##############################################################################
 #
-# tests_dir_path returns the tests repository
+# get_ro_testroot returns the path to the main testroot, relative to the
+# test driver. the test driver is likely one of these two paths:
 #
-sub tests_dir_path {
-  my ($tests_dir) = "test-cases";
-  (my $basename = $0) =~ s|.*/||;
-  (my $path = $0) =~ s/${basename}$/$tests_dir/;
+#     .../tests/driver
+#     .../tests/bin/driver
+#
+sub get_ro_testroot {
+  my $path = realpath $0;
+  $path =~ s|/[^/]*$||;
+  $path =~ s|/[^/]*$|| if ($path =~ m|/bin|);
   return $path;
+}
+
+##############################################################################
+#
+# get_rw_testroot returns the path to a location in temp where the testroot
+# should be copied into. The file may or may not exist.
+#
+sub get_rw_testroot
+{
+  my $name = "cctools";
+
+  # see if the word "cctools" appears in any of the preceding path components,
+  # and if it does, use that path component.
+  my ($ro) = &get_ro_testroot();
+  for my $dir (reverse split "/", $ro) {
+    if ($dir =~ /cctools/) {
+      $name = $dir;
+    }
+  }
+
+  $name .= ".testroot";
+  return "/tmp/$name";
 }
 
 ##############################################################################
@@ -129,7 +155,8 @@ sub indent {
 # results will be printed to STDOUT.
 #
 sub run_test {
-  my ($test, $platformRef, $cctools_root, $verbose) = @_;
+  my ($test, $platformRef, $cctools_root, $verbose, $src_testroot,
+      $dst_testroot) = @_;
 
   my ($test_failed);
   my ($logmsg);
@@ -137,13 +164,28 @@ sub run_test {
 
   print "$test starting...\n" if ($verbose);
 
-  print "\tcleaning\n" if ($verbose);
-  &shellcmd("make clean > /dev/null");
+#   print "\tcleaning\n" if ($verbose);
+#   &shellcmd("make clean > /dev/null");
 
   if ($opt_C) {
+    chdir "$src_testroot/test-cases/$test" or
+      die "can't cd to $src_testroot/test-cases/$test: $!\n";
+
+    print "\tcleaning\n" if ($verbose);
+    &shellcmd("make clean > /dev/null");
+
     &print_test($test, "cleaned");
     return 1;
   }
+
+  unless ( -e "$dst_testroot/test-cases/$test" ) {
+    print "\tcopying\n" if ($verbose);
+    &shellcmd("ditto $src_testroot/test-cases/$test " .
+              "$dst_testroot/test-cases/$test");
+  }
+
+  chdir "$dst_testroot/test-cases/$test" or
+    die "can't cd to $dst_testroot/test-cases/$test: $!\n";
 
   # run the test once for each platform
   foreach $platform (@$platformRef) {
@@ -207,8 +249,8 @@ sub run_test {
     next if ($test_failed);
   }
 
-  print "\tcleaning\n" if ($verbose);
-  &shellcmd("make clean > /dev/null");
+#   print "\tcleaning\n" if ($verbose);
+#   &shellcmd("make clean > /dev/null");
 
   &print_test($test, $logmsg) if ($logmsg);
 
@@ -260,7 +302,8 @@ sub collect_test {
 # result.
 #
 sub schedule_test {
-  my ($test, $platformRef, $cctools_root, $verbose) = @_;
+  my ($test, $platformRef, $cctools_root, $verbose, $src_testroot,
+      $dst_testroot) = @_;
 
   my $pid = fork;
   die "fork: $!\n" unless defined ($pid);
@@ -269,7 +312,8 @@ sub schedule_test {
     # child
     open(STDOUT, ">/tmp/result.$$") || die "can't redirect stdout: $!";
     open(STDERR, ">&STDOUT") || die "can't dup stderr to stdout: $!";
-    exit (&run_test($test, $platformRef, $cctools_root, $verbose) == 0);
+    exit (&run_test($test, $platformRef, $cctools_root, $verbose,
+                    $src_testroot, $dst_testroot) == 0);
   } else {
     # parent
     $CURCHILDREN += 1;
@@ -289,24 +333,19 @@ sub main {
   $opt_C = undef;
   $opt_c = undef;
   $opt_h = undef;
-  $opt_r = undef;
   $opt_t = undef;
   $opt_v = undef;
 
-  return &usage() unless (getopts('aCc:r:t:hv'));
+  return &usage() unless (getopts('aCc:t:hv'));
 
   my ($async) = $opt_a;
   my ($cctools_root) = $opt_c;
-  my ($tests_dir) = $opt_r;
   my ($test_filter) = $opt_t;
   my ($verbose) = $opt_v;
 
   if ($opt_h) {
     return &usage();
   }
-
-  $tests_dir = &tests_dir_path() unless(defined($tests_dir));
-  $tests_dir = realpath $tests_dir;
 
   # set the number of child processes to the number of cpus
   if ($async) {
@@ -324,10 +363,45 @@ sub main {
       unless ( -e "$cctools_root/usr/bin/lipo" );
   }
 
-  # read the tests from the test directory
+  # construct a temporary testroot path
+  my $src_testroot = &get_ro_testroot();
+  my $dst_testroot = &get_rw_testroot();
+
+  # remove the temporary testroot contents if any
+  if (-e $dst_testroot) {
+    print "removing $dst_testroot ...\n" if ($verbose);
+    system "rm -rf $dst_testroot" and
+      die "can't remove $dst_testroot: $!";
+  }
+
+  # copy the source testroot into the temporary location
+  #
+  # if we are running all the tests, just copy everything; if we are
+  # filtering tests, just copy the infrastructure and trust the tests
+  # to copy themselves.
+  if ($test_filter) {
+    print "copying\n" if ($verbose);
+    for my $sub ("bin", "include", "src", "data") {
+      print "\t$sub ...\n" if ($verbose);
+      system "ditto $src_testroot/$sub $dst_testroot/$sub" and
+        die "can't copy $src_testroot/$sub into $dst_testroot/$sub: $!\n";
+    }
+    print "\tcreating test-cases ...\n" if ($verbose);
+    system "mkdir $dst_testroot/test-cases" and
+      die "can't mkdir $dst_testroot/test-cases: $!\n";
+  }
+  else {
+    print "copying $src_testroot into $dst_testroot ...\n" if ($verbose);
+    system "ditto $src_testroot $dst_testroot" and
+      die "can't copy $src_testroot into $dst_testroot: $!\n";
+  }
+
+  # read the tests from the source test directory, as they may not have
+  # been copied yet.
+  my $tests_dir = "$src_testroot/test-cases";
   my (@tests) = &find_tests($tests_dir);
 
-  # apply the test_filter. first look up a test with by requested name.
+  # apply the test_filter. first look up a test by requested name.
   if ($test_filter) {
     my %tests = map { $_ => $_ } @tests;
     if ($tests{$test_filter}) {
@@ -350,8 +424,8 @@ sub main {
 
   # run the selected tests
   my $verbing = $opt_C ? "cleaning" : "running";
-  printf "### $verbing %s in $tests_dir\n",
-	 defined($test_filter) ? $test_filter : "all tests";
+  printf "### $verbing %s from $tests_dir in $dst_testroot\n",
+         defined($test_filter) ? $test_filter : "all tests";
 
   foreach my $test (@tests)
   {
@@ -383,11 +457,11 @@ sub main {
     foreach my $entry (@platform_entries) {
       $entry =~ s/.*PLATFORMS?://;
       foreach my $platform (split ' ', $entry) {
-	if ($PLATFORMS{$platform}) {
-	  push @known_platforms, $platform;
-	} else {
-	  push @unknown_platforms, $platform;
-	}
+        if ($PLATFORMS{$platform}) {
+          push @known_platforms, $platform;
+        } else {
+          push @unknown_platforms, $platform;
+        }
       }
     }
 
@@ -404,12 +478,23 @@ sub main {
       next;
     }
 
+    # change into the proper directory
+    if ($opt_C) {
+      chdir "$src_testroot/test-cases" or
+        die "can't cd to $src_testroot/test-cases: $!\n";
+    }
+    else {
+      chdir "$dst_testroot/test-cases" or
+        die "can't cd to $dst_testroot/test-cases: $!\n";
+    }
+
     # run / schedule the test
-    chdir "$tests_dir/$test" or die "can't cd to $tests_dir/$test: $!\n";
     if ($async) {
-      &schedule_test($test, \@known_platforms, $cctools_root, $verbose);
+      &schedule_test($test, \@known_platforms, $cctools_root, $verbose,
+                     $src_testroot, $dst_testroot);
     } else {
-      $pass += &run_test($test, \@known_platforms, $cctools_root, $verbose);
+      $pass += &run_test($test, \@known_platforms, $cctools_root, $verbose,
+                         $src_testroot, $dst_testroot);
     }
   } # foreach my $test (@tests)
 
@@ -439,21 +524,18 @@ sub main {
 sub usage {
   (my $basename = $0) =~ s|.*/||;
   print <<USAGE;
-usage: $basename [-a] [-c cctools_root] [-r tests_dir] [-t test] [-v]
-    -a        - run tests asynchronously, potentially boosting performance.
-                This value is currently on by default.
-    -C        - clean all of the tests instead of running them.
-    -c <dir>  - use cctools installed in <dir>. The directory must be a root
-                filesystem; i.e., one containing ./usr/bin. By default, cctools
-	        will all run through "xcrun", although individual tests have
-	        the final say.
-    -r <dir>  - run all the tests found in the repository <dir>. By default,
-                the test repository is a directory named "test-cases" in the
-	        same directory as $basename.
-    -t <test> - run only the test named <test> from the test repository. Test
-                may be the name of a test, or a regex pattern matching one
-                or more tests.
-    -v        - verbose, print a line for each phase of the test.
+usage: $basename [-a] [-C] [-c cctools_root] [-t test] [-v]
+  -a        - run tests asynchronously, potentially boosting performance.
+              This value is currently on by default.
+  -C        - clean all of the local test directories.
+  -c <dir>  - use cctools installed in <dir>. The directory must be a root
+              filesystem; i.e., one containing ./usr/bin. By default,
+              cctools will all run through "xcrun", although individual
+              tests have the final say.
+  -t <test> - run only the test named <test> from the test repository. Test
+              may be the name of a test, or a regex pattern matching one or
+              more tests.
+  -v        - verbose, print a line for each phase of the test.
 USAGE
   return 1;
 }
