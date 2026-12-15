@@ -162,6 +162,21 @@ extern vm_offset_t		interrupt_stack[];
 #define CPU_TYPE_VEO		((cpu_type_t) 255)
 #define CPU_TYPE_ARM64		((cpu_type_t)(CPU_TYPE_ARM | CPU_ARCH_ABI64))
 #define CPU_TYPE_ARM64_32	((cpu_type_t)(CPU_TYPE_ARM | CPU_ARCH_ABI64_32))
+
+/*
+ * RISC-V.  cctools-1035.1.102's libstuff/reloc.c names CPU_TYPE_RISCV32 in
+ * reloc_has_pair()/reloc_pair_r_type(), but no header in the open-source tree defines it
+ * (Apple's build takes it from the internal SDK's <mach/machine.h>).  This file is the one
+ * reloc.c includes, so the constant lives here; the values are Apple ld64's, from
+ * src/abstraction/MachOFileAbstraction.hpp (CPU_TYPE_RISCV32 24, CPU_SUBTYPE_RISCV32_ALL 0).
+ * darling-xnu#362 adds the same names to the guest <mach/machine.h>.
+ */
+#ifndef CPU_TYPE_RISCV32
+#define CPU_TYPE_RISCV32	((cpu_type_t) 24)
+#endif
+#ifndef CPU_SUBTYPE_RISCV32_ALL
+#define CPU_SUBTYPE_RISCV32_ALL	((cpu_subtype_t) 0)
+#endif
 		
 
 /*
