@@ -12,14 +12,8 @@ set(libmacho_sources
 	get_end.c
 	getsecbyname.c
 	getsegbyname.c
-	hppa_swap.c
 	i386_swap.c
-	i860_swap.c
-	m68k_swap.c
-	m88k_swap.c
-	ppc_swap.c
 	slot_name.c
-	sparc_swap.c
 	swap.c
 )
 

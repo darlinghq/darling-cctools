@@ -50,6 +50,8 @@
 #include "stuff/bytesex.h"
 #include "stuff/write64.h"
 #include "stuff/arch.h"
+#include "stuff/align.h"
+#include "stuff/diagnostics.h"
 
 /* These variables are set from the command line arguments */
 __private_extern__
@@ -150,6 +152,10 @@ char *envp[])
     struct extract *ep;
     struct replace *rp;
 
+	diagnostics_enable(getenv("CC_LOG_DIAGNOSTICS") != NULL);
+	diagnostics_output(getenv("CC_LOG_DIAGNOSTICS_FILE"));
+	diagnostics_log_args(argc, argv);
+
 	progname = argv[0];
 	host_byte_sex = get_host_byte_sex();
 
@@ -209,7 +215,8 @@ char *envp[])
 	    error("no input file specified");
 	    usage();
 	}
-	if(replaces != NULL && output == NULL)
+	if(replaces != NULL && (output == NULL ||
+				strncmp("-", output, 2) == 0))
 	    fatal("output file must be specified via -o <filename> when "
 		  "replacing a section");
 
@@ -373,6 +380,30 @@ map_input(void)
 		if(swapped)
 		    swap_symseg_command(ssp, host_byte_sex);
 		break;
+	    case LC_CODE_SIGNATURE:
+	    case LC_SEGMENT_SPLIT_INFO:
+	    case LC_ATOM_INFO:
+	    case LC_FUNCTION_STARTS:
+	    case LC_DATA_IN_CODE:
+	    case LC_DYLIB_CODE_SIGN_DRS:
+	    case LC_LINKER_OPTIMIZATION_HINT:
+	    case LC_DYLD_CHAINED_FIXUPS:
+	    case LC_DYLD_EXPORTS_TRIE:
+	    {
+		struct linkedit_data_command* ldcp =
+		    (struct linkedit_data_command*)lcp;
+		if (swapped)
+		    swap_linkedit_data_command(ldcp, host_byte_sex);
+	    }
+		break;
+	    case LC_DYLD_INFO:
+	    case LC_DYLD_INFO_ONLY:
+	    {
+		struct dyld_info_command* dicp = (struct dyld_info_command*)lcp;
+		if (swapped)
+		    swap_dyld_info_command(dicp, host_byte_sex);
+	    }
+		break;
 	    default:
 		*lcp = l;
 		break;
@@ -389,7 +420,7 @@ static
 void
 extract_sections(void)
 {
-    uint32_t i, j, errors;
+    uint32_t i, j;
     struct load_command *lcp;
     struct segment_command *sgp;
     struct segment_command_64 *sgp64;
@@ -423,13 +454,11 @@ extract_sections(void)
 	    lcp = (struct load_command *)((char *)lcp + lcp->cmdsize);
 	}
 
-	errors = 0;
 	ep = extracts;
 	while(ep != NULL){
 	    if(ep->found == 0){
 		error("section (%s,%s) not found in: %s", ep->segname,
 		      ep->sectname, input);
-		errors = 1;
 	    }
 	    ep = ep->next;
 	}
@@ -463,15 +492,20 @@ uint32_t size)
 			  "contents of (%s,%s) extends past the "
 			  "end of the file) in: %s", segname,
 			  sectname, input);
-		 if((fd = open(ep->filename, O_WRONLY | O_CREAT |
-			       O_TRUNC, 0666)) == -1)
-		    system_fatal("can't create: %s", ep->filename);
-		 if(write64(fd, (char *)input_addr + offset,
-                            size) != (ssize_t)size)
-		    system_fatal("can't write: %s", ep->filename);
-		 if(close(fd) == -1)
-		    system_fatal("can't close: %s", ep->filename);
-		 ep->found = 1;
+		if (0 == strncmp("-", ep->filename, 2)) {
+		    printf("%s", (char *)input_addr + offset);
+		}
+		else {
+		    if((fd = open(ep->filename, O_WRONLY | O_CREAT |
+				   O_TRUNC, 0666)) == -1)
+			system_fatal("can't create: %s", ep->filename);
+		    if(write64(fd, (char *)input_addr + offset,
+				size) != (ssize_t)size)
+			system_fatal("can't write: %s", ep->filename);
+		    if(close(fd) == -1)
+			system_fatal("can't close: %s", ep->filename);
+		}
+		ep->found = 1;
 	    }
 	    ep = ep->next;
 	}
@@ -481,7 +515,7 @@ static
 void
 replace_sections(void)
 {
-    uint32_t i, j, k, l, errors, nsegs, nsects, high_reloc_seg;
+    uint32_t i, j, k, l, nsegs, nsects, high_reloc_seg;
     uint32_t low_noreloc_seg, high_noreloc_seg, low_linkedit;
     uint32_t oldoffset, newoffset, oldsectsize, newsectsize;
     uint64_t oldvmaddr, newvmaddr;
@@ -502,9 +536,9 @@ replace_sections(void)
     kern_return_t r;
     enum bool no_seg_resize;
     uint32_t pagesize;
+    uint32_t segalign;
+    enum bool is_signed;
     
-	errors = 0;
-
 	high_reloc_seg = 0;
 	low_noreloc_seg = input_size;
 	high_noreloc_seg = 0;
@@ -522,6 +556,7 @@ replace_sections(void)
 	dstp = NULL;
     
 	no_seg_resize = FALSE;
+	is_signed = FALSE;
 
 	/*
 	 * First pass over the load commands and determine if the file is laided
@@ -643,7 +678,10 @@ replace_sections(void)
 		    low_linkedit = ssp->offset;
 		break;
 	    case LC_CODE_SIGNATURE:
+		    is_signed = TRUE;
+		    /* FALLTHROUGH */
 	    case LC_SEGMENT_SPLIT_INFO:
+		case LC_ATOM_INFO:
 	    case LC_FUNCTION_STARTS:
 	    case LC_DATA_IN_CODE:
 	    case LC_DYLIB_CODE_SIGN_DRS:
@@ -712,6 +750,7 @@ replace_sections(void)
 	    case LC_ROUTINES_64:
 	    case LC_UUID:
 	    case LC_RPATH:
+	    case LC_TARGET_TRIPLE:
 	    case LC_LAZY_LOAD_DYLIB:
 	    case LC_ENCRYPTION_INFO:
 	    case LC_ENCRYPTION_INFO_64:
@@ -736,14 +775,12 @@ replace_sections(void)
 	    if(rp->found == 0){
 		error("section (%s,%s) not found in: %s", rp->segname,
 		      rp->sectname, input);
-		errors = 1;
 	    }
 	    else{
 		if(stat(rp->filename, &stat_buf) == -1){
 		    system_error("Can't stat file: %s to replace section "
 				 "(%s,%s) with", rp->filename, rp->segname,
 				 rp->sectname);
-		    errors = 1;
 		}
 		rp->size = (uint32_t)stat_buf.st_size;
 	    }
@@ -766,31 +803,13 @@ replace_sections(void)
 
 	/*
 	 * Set the pagesize to match that of the input file. Note that we cannot
-	 * assume a single pagesize across all Mach-O files.
+	 * assume a single pagesize across all Mach-O files. Instead we'll
+         * compute a prevailing segment alignment from the input file and
+         * convert that into a pagesize.
 	 */
-	pagesize = 0;
-	if (0 == pagesize)
-	{
-	    cpu_type_t cputype = (mhp != NULL ?
-				  mhp->cputype : mhp64->cputype);
-	    cpu_subtype_t cpusubtype = (mhp != NULL ?
-					mhp->cpusubtype : mhp64->cpusubtype);
-	    const char* arch_name = get_arch_name_from_types(cputype,
-							     cpusubtype);
-	    if (arch_name != NULL) {
-		struct arch_flag arch_flag;
-		if (get_arch_from_flag((char*)arch_name, &arch_flag)) {
-		    pagesize = get_segalign_from_flag(&arch_flag);
-		}
-		else {
-		    /* unreachable? */
-		    fatal("unknown cputype %u found in %s", cputype, input);
-		}
-	    }
-	    else {
-		fatal("unknown cputype %u found in %s", cputype, input);
-	    }
-	}
+	segalign = get_seg_align(mhp, mhp64, load_commands, FALSE, input_size,
+				 input);
+	pagesize = 1 << segalign;
  
 	/*
 	 * First go through the segments and adjust the segment offsets, sizes
@@ -1121,6 +1140,12 @@ replace_sections(void)
 		linkedit_sgp64->fileoff += newoffset - oldoffset;
 	    }
 	}
+
+	/* Warn about invalidating the code signature. */
+	if (is_signed)
+	    warning("changes being made to the file will invalidate the code "
+		    "signature in: %s", output);
+
 	/*
 	 * Now write the new file by writing the header and modified load
 	 * commands, then the segments with any new sections and finally
@@ -1364,13 +1389,11 @@ uint32_t size)
 		    error("can't replace zero fill section (%.16s,"
 			  "%.16s) in: %s", segname,
 			  sectname, input);
-		    errors = 1;
 		}
 		if((seg_flags & SG_NORELOC) == 0){
 		    error("can't replace section (%.16s,%.16s) "
 			  "in: %s because it requires relocation",
 			  segname, sectname, input);
-		    errors = 1;
 		}
 		if(offset + size > input_size)
 		    fatal("truncated or malformed object (section "
