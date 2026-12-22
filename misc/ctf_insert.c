@@ -32,7 +32,7 @@
 #include "stuff/errors.h"
 #include "stuff/breakout.h"
 #include "stuff/rnd.h"
-#include "align.h"
+#include "stuff/align.h"
 #include "stuff/diagnostics.h"
 
 /*

@@ -12,6 +12,7 @@ set(otool_sources
 	coff_print.c
 	arm64_disasm.c
 	dyld_bind_info.c
+	print_objc2_util.c
 )
 
 add_darling_executable(otool ${otool_sources})

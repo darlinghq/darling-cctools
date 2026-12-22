@@ -5,6 +5,7 @@ add_definitions(
 )
 
 set(stuff_sources
+  align.c
   allocate.c
   apple_version.c
   arch.c
@@ -16,6 +17,8 @@ set(stuff_sources
   checkout.c
   coff_bytesex.c
   crc32.c
+  depinfo.c
+  diagnostics.c
   dylib_roots.c
   dylib_table.c
   errors.c
@@ -46,8 +49,9 @@ set(stuff_sources
   vm_flush_cache.c
   write64.c
   writeout.c
+  xcode.c
 )
 
 # can't be an object library because Apple relies on certain behavior specific to how static libraries work
 # (like ignoring duplicate symbols)
-add_darling_static_library(libstuff FAT SOURCES ${stuff_sources})
+add_darling_static_library(libstuff 64BIT_ONLY SOURCES ${stuff_sources})

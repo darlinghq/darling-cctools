@@ -3,13 +3,12 @@ project(cctools_man)
 set(OTOOL_MAN1 otool.1)
 
 set(MISC_MAN1
-  nm.1 segedit.1 size.1 strip.1 cmpdylib.1 pagestuff.1
-  redo_prebinding.1 install_name_tool.1 codesign_allocate.1
+  nm.1 segedit.1 size.1 strip.1
+  install_name_tool.1 codesign_allocate.1
   ctf_insert.1 bitcode_strip.1
   # llvm-otool.1 nm-classic.1 size-classic.1 otool-classic.1
   # nmedit.1 libtool.1
-  lipo.1 strings.1 checksyms.1 indr.1 segedit.1
-  seg_addr_table.1 check_dylib.1
+  lipo.1 strings.1 segedit.1
   )
 
 # set(AS_MAN1 as.1)

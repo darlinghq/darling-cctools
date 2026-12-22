@@ -30,7 +30,7 @@
  *  rdar://64357409 and the clang's lib/Frontend/LogDiagnosticPrinter.cpp.
  */
 
-#include "diagnostics.h"
+#include "stuff/diagnostics.h"
 
 #include "stuff/errors.h"
 
