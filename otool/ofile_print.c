@@ -209,14 +209,10 @@
 #include <limits.h>
 #include <ar.h>
 #include <libc.h>
+#include <mach/machine-cctools.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <mach-o/reloc.h>
-#include <mach-o/i860/reloc.h>
-#include <mach-o/m88k/reloc.h>
-#include <mach-o/ppc/reloc.h>
-#include <mach-o/hppa/reloc.h>
-#include <mach-o/sparc/reloc.h>
 #include <mach-o/arm/reloc.h>
 #include <mach-o/arm64/reloc.h>
 #include "stuff/symbol.h"
@@ -227,9 +223,12 @@
 #include "dyld_bind_info.h"
 #include "ofile_print.h"
 
+
 /* <mach/loader.h> */
 /* The maximum section alignment allowed to be specified, as a power of two */
 #define MAXSECTALIGN		15 /* 2**15 or 0x8000 */
+
+extern uint64_t addr_slide;
 
 static void print_arch(
     cpu_type_t cputype,
@@ -402,9 +401,20 @@ enum bool verbose)
 		printf("    cputype %d\n", cputype);
 		printf("    cpusubtype %d\n", cpusubtype & ~CPU_SUBTYPE_MASK);
 	    }
-	    if(verbose && (cpusubtype & CPU_SUBTYPE_MASK) ==
-	       CPU_SUBTYPE_LIB64)
+	    if (verbose &&
+	        (cputype == CPU_TYPE_X86_64 || cputype == CPU_TYPE_POWERPC64) &&
+	        ((cpusubtype & CPU_SUBTYPE_MASK) == CPU_SUBTYPE_LIB64))
 		printf("    capabilities CPU_SUBTYPE_LIB64\n");
+	    else if (verbose && cputype == CPU_TYPE_ARM64 &&
+		     (cpusubtype & CPU_SUBTYPE_ARM64E_VERSIONED_ABI_MASK)) {
+		printf("    capabilities PTR_AUTH_VERSION");
+		if (cpusubtype & CPU_SUBTYPE_ARM64E_KERNEL_ABI_MASK)
+		    printf(" KERNEL");
+		else
+		    printf(" USERSPACE");
+		printf(" %d\n",
+		       cpusubtype & CPU_SUBTYPE_ARM64E_KERNEL_ABI_MASK >> 24);
+	    }
 	    else
 		printf("    capabilities 0x%x\n", (unsigned int)
 		       ((cpusubtype & CPU_SUBTYPE_MASK) >>24));
@@ -612,7 +622,7 @@ cpu_subtype_t cpusubtype)
 	    switch(cpusubtype & ~CPU_SUBTYPE_MASK){
 	    case CPU_SUBTYPE_SPARC_ALL:
 		printf("sparc\n");
-	    break;
+		break;
 	    default:
 		goto print_arch_unknown;
 	    }
@@ -655,6 +665,15 @@ cpu_subtype_t cpusubtype)
 	    case CPU_SUBTYPE_ARM_V7EM:
 		printf("armv7em\n");
 		break;
+	    case CPU_SUBTYPE_ARM_V8M_MAIN:
+		printf("armv8m.main\n");
+		break;
+	    case CPU_SUBTYPE_ARM_V8M_BASE:
+		printf("armv8m.base\n");
+		break;
+	    case CPU_SUBTYPE_ARM_V8_1M_MAIN:
+		printf("armv8.1m.main\n");
+		break;
 	    default:
 		goto print_arch_unknown;
 		break;
@@ -664,11 +683,13 @@ cpu_subtype_t cpusubtype)
 	    switch(cpusubtype & ~CPU_SUBTYPE_MASK){
 	    case CPU_SUBTYPE_ARM64_ALL:
 		printf("arm64\n");
-	    break;
+		break;
 	    case CPU_SUBTYPE_ARM64_V8:
 		printf("arm64v8\n");
+		break;
 	    case CPU_SUBTYPE_ARM64E:
 		printf("arm64e\n");
+		break;
 	    default:
 		goto print_arch_unknown;
 	    }
@@ -677,7 +698,7 @@ cpu_subtype_t cpusubtype)
 	    switch(cpusubtype & ~CPU_SUBTYPE_MASK){
 	    case CPU_SUBTYPE_ARM64_32_V8:
 		printf("arm64_32\n");
-	    break;
+		break;
 	    default:
 		goto print_arch_unknown;
 	    }
@@ -978,6 +999,18 @@ cpu_subtype_t cpusubtype)
 	    case CPU_SUBTYPE_ARM_V7EM:
 		printf("    cputype CPU_TYPE_ARM\n"
 		       "    cpusubtype CPU_SUBTYPE_ARM_V7EM\n");
+		break;
+	    case CPU_SUBTYPE_ARM_V8M_BASE:
+		printf("    cputype CPU_TYPE_ARM\n"
+		       "    cpusubtype CPU_SUBTYPE_ARM_V8M_BASE\n");
+		break;
+	    case CPU_SUBTYPE_ARM_V8M_MAIN:
+		printf("    cputype CPU_TYPE_ARM\n"
+		       "    cpusubtype CPU_SUBTYPE_ARM_V8M_MAIN\n");
+		break;
+	    case CPU_SUBTYPE_ARM_V8_1M_MAIN:
+		printf("    cputype CPU_TYPE_ARM\n"
+		       "    cpusubtype CPU_SUBTYPE_ARM_V8_1M_MAIN\n");
 		break;
 	    default:
 		goto print_arch_unknown;
@@ -1726,7 +1759,7 @@ enum bool verbose)
     uint32_t f;
 
 	printf("Mach header\n");
-	printf("      magic cputype cpusubtype  caps    filetype ncmds "
+	printf("      magic  cputype cpusubtype  caps    filetype ncmds "
 	       "sizeofcmds      flags\n");
 	if(verbose){
 	    if(magic == MH_MAGIC)
@@ -1735,6 +1768,7 @@ enum bool verbose)
 		printf("%11s", "MH_MAGIC_64");
 	    else
 		printf(" 0x%08x", (unsigned int)magic);
+	    printf(" ");
 	    switch(cputype){
 	    case CPU_TYPE_POWERPC64:
 		printf("   PPC64");
@@ -2062,6 +2096,15 @@ NS32:
 		case CPU_SUBTYPE_ARM_V7EM:
 		    printf("       V7EM");
 		    break;
+		case CPU_SUBTYPE_ARM_V8M_MAIN:
+		    printf("       V8M.MAIN");
+		    break;
+		case CPU_SUBTYPE_ARM_V8M_BASE:
+		    printf("       V8M.BASE");
+		    break;
+		case CPU_SUBTYPE_ARM_V8_1M_MAIN:
+		    printf("       V8.1M.MAIN");
+		    break;
 		default:
 		    printf(" %10d", cpusubtype & ~CPU_SUBTYPE_MASK);
 		    break;
@@ -2099,12 +2142,37 @@ NS32:
 		printf(" %7d %10d", cputype, cpusubtype & ~CPU_SUBTYPE_MASK);
 		break;
 	    }
-	    if((cpusubtype & CPU_SUBTYPE_MASK) == CPU_SUBTYPE_LIB64){
+	    if ((cputype == CPU_TYPE_X86_64 || cputype == CPU_TYPE_POWERPC64) &&
+		(cpusubtype & CPU_SUBTYPE_MASK) == CPU_SUBTYPE_LIB64) {
 		printf(" LIB64 ");
+	    }
+	    else if ((cputype == CPU_TYPE_ARM64) &&
+		     ((cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) &&
+		     (cpusubtype & CPU_SUBTYPE_ARM64E_VERSIONED_ABI_MASK)) {
+		int abi = (cpusubtype & CPU_SUBTYPE_ARM64E_PTR_AUTH_MASK) >> 24;
+		if (cpusubtype & CPU_SUBTYPE_ARM64E_KERNEL_ABI_MASK)
+		    printf(" KER%02d ", abi);
+		else
+		    printf(" USR%02d ", abi);
+	    }
+	    else if ((cputype == CPU_TYPE_ARM64) &&
+		     ((cpusubtype & ~CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) &&
+		     (cpusubtype & CPU_SUBTYPE_ARM64_PTR_AUTH_MASK) != 0 &&
+		     ((cpusubtype & CPU_SUBTYPE_MASK) &
+		      ~CPU_SUBTYPE_ARM64_PTR_AUTH_MASK) == 0) {
+		/*
+		 * If arch is arm64e, and only the 4 bits of the
+		 * CPU_SUBTYPE_MASK that represent the
+		 * CPU_SUBTYPE_ARM64_PTR_AUTH_MASK are set, display this as a
+		 * ptrauth version. If other bits are set, print the raw value
+		 * as it's not yet clear what this might mean...
+		 */
+		printf(" PAC%02d ", (unsigned int)
+		       ((cpusubtype & CPU_SUBTYPE_ARM64_PTR_AUTH_MASK) >> 24));
 	    }
 	    else{
 		printf("  0x%02x ", (unsigned int)
-		       ((cpusubtype & ~CPU_SUBTYPE_MASK) >> 24));
+		       ((cpusubtype & CPU_SUBTYPE_MASK) >> 24));
 	    }
 	    switch(filetype){
 	    case MH_OBJECT:
@@ -2140,6 +2208,15 @@ NS32:
 	    case MH_KEXT_BUNDLE:
 		printf(" KEXTBUNDLE");
 		break;
+	    case MH_FILESET:
+		printf("    FILESET");
+		break;
+            case MH_GPU_EXECUTE:
+                printf("GPU_EXECUTE");
+                break;
+            case MH_GPU_DYLIB:
+                printf("  GPU_DYLIB");
+                break;
 	    default:
 		printf(" %10u", filetype);
 		break;
@@ -2258,6 +2335,10 @@ NS32:
 		printf(" SIM_SUPPORT");
 		f &= ~MH_SIM_SUPPORT;
 	    }
+            if(f & MH_IMPLICIT_PAGEZERO){
+                printf(" PAGEZERO");
+                f &= ~MH_IMPLICIT_PAGEZERO;
+            }
 	    if(f != 0 || flags == 0)
 		printf(" 0x%08x", (unsigned int)f);
 	    printf("\n");
@@ -2316,6 +2397,7 @@ enum bool very_verbose)
     struct uuid_command uuid;
     struct linkedit_data_command ld;
     struct rpath_command rpath;
+    struct target_triple_command triple;
     struct encryption_info_command encrypt;
     struct encryption_info_command_64 encrypt64;
     struct linker_option_command lo;
@@ -2326,6 +2408,7 @@ enum bool very_verbose)
     struct entry_point_command ep;
     struct source_version_command sv;
     struct note_command nc;
+    struct fileset_entry_command fse;
     uint64_t big_load_end;
 
 	host_byte_sex = get_host_byte_sex();
@@ -2654,12 +2737,16 @@ enum bool very_verbose)
 
 	    case LC_CODE_SIGNATURE:
 	    case LC_SEGMENT_SPLIT_INFO:
+	    case LC_ATOM_INFO:
 	    case LC_FUNCTION_STARTS:
 	    case LC_DATA_IN_CODE:
 	    case LC_DYLIB_CODE_SIGN_DRS:
 	    case LC_LINKER_OPTIMIZATION_HINT:
 	    case LC_DYLD_EXPORTS_TRIE:
 	    case LC_DYLD_CHAINED_FIXUPS:
+	    case LC_FUNCTION_VARIANTS:
+	    case LC_FUNCTION_VARIANT_FIXUPS:
+            case LC_LAZY_LOAD_DYLIB_INFO:
 		memset((char *)&ld, '\0', sizeof(struct linkedit_data_command));
 		size = left < sizeof(struct linkedit_data_command) ?
 		       left : sizeof(struct linkedit_data_command);
@@ -2678,6 +2765,14 @@ enum bool very_verbose)
 		    swap_rpath_command(&rpath, host_byte_sex);
 		print_rpath_command(&rpath, lc);
 		break;
+
+            case LC_TARGET_TRIPLE:
+                memset((char *)&triple, '\0', sizeof(struct target_triple_command));
+                size = left < sizeof(struct target_triple_command) ?
+                       left : sizeof(struct target_triple_command);
+                memcpy((char *)&triple, (char *)lc, size);
+                print_target_triple_command(&triple, lc);
+                break;
 
 	    case LC_ENCRYPTION_INFO:
 		memset((char *)&encrypt, '\0',
@@ -2797,6 +2892,16 @@ enum bool very_verbose)
 		print_entry_point_command(&ep);
 		break;
 
+	    case LC_FILESET_ENTRY:
+		memset((char*)&fse, '\0', sizeof(struct fileset_entry_command));
+		size = left < sizeof(struct fileset_entry_command) ?
+		       left : sizeof(struct fileset_entry_command);
+		memcpy((char*)&fse, (char*)lc, size);
+		if (swapped)
+		    swap_fileset_entry_command(&fse, host_byte_sex);
+		print_fileset_entry_command(&fse, lc, object_size);
+		break;
+
 	    default:
 		printf("      cmd ?(0x%08x) Unknown load command\n",
 		       (unsigned int)l.cmd);
@@ -2911,19 +3016,44 @@ enum bool verbose)
 		    p = (char *)lc + dl.dylib.name.offset;
 		    if(just_id == TRUE)
 			printf("%s\n", p);
-		    else
+		    else {
 			printf("\t%s (compatibility version %u.%u.%u, "
-			   "current version %u.%u.%u)\n", p,
+			   "current version %u.%u.%u", p,
 			   dl.dylib.compatibility_version >> 16,
 			   (dl.dylib.compatibility_version >> 8) & 0xff,
 			   dl.dylib.compatibility_version & 0xff,
 			   dl.dylib.current_version >> 16,
 			   (dl.dylib.current_version >> 8) & 0xff,
 			   dl.dylib.current_version & 0xff);
+			if (LC_LOAD_WEAK_DYLIB == l.cmd)
+			    printf(", weak");
+			if (LC_REEXPORT_DYLIB == l.cmd)
+			    printf(", reexport");
+			if (LC_LOAD_UPWARD_DYLIB == l.cmd)
+			    printf(", upward");
+			if (LC_LAZY_LOAD_DYLIB == l.cmd)
+			    printf(", lazy");
+			printf(")\n");
+		    }
 		    if(verbose){
-			printf("\ttime stamp %u ", dl.dylib.timestamp);
-			timestamp = (time_t)dl.dylib.timestamp;
-			printf("%s", ctime(&timestamp));
+                        struct dylib_use_command *du = (struct dylib_use_command*)lc;
+                        if ( (du->marker != DYLIB_USE_MARKER) || (du->nameoff != sizeof(struct dylib_use_command)) ) {
+                            printf("\ttime stamp %u ", dl.dylib.timestamp);
+                            timestamp = (time_t)dl.dylib.timestamp;
+                            printf("%s", ctime(&timestamp));
+                        }
+                        else {
+                            printf("\toptions ");
+                            if ( du->flags & DYLIB_USE_WEAK_LINK )
+                                printf("weak ");
+                            if ( du->flags & DYLIB_USE_REEXPORT )
+                                printf("re-export ");
+                            if ( du->flags & DYLIB_USE_UPWARD )
+                                printf("upward ");
+                            if ( du->flags & DYLIB_USE_DELAYED_INIT )
+                                printf("delay-init ");
+                            printf("\n");
+                        }
 		    }
 		}
 		else{
@@ -3525,7 +3655,10 @@ uint32_t left)
 {
     char *p;
     time_t t;
+    struct dylib_use_command *du = (struct dylib_use_command*)lc;
 
+        if ( (du->marker != DYLIB_USE_MARKER) || (du->nameoff != sizeof(struct dylib_use_command)) )
+            du = NULL;
 	if(dl->cmd == LC_ID_DYLIB)
 	    printf("          cmd LC_ID_DYLIB\n");
 	else if(dl->cmd == LC_LOAD_DYLIB)
@@ -3555,9 +3688,23 @@ uint32_t left)
 	    printf("         name ?(bad offset %u)\n",
 		   dl->dylib.name.offset);
 	}
-	printf("   time stamp %u ", dl->dylib.timestamp);
-	t = dl->dylib.timestamp;
-	printf("%s", ctime(&t));
+        if ( du ) {
+            printf("      options ");
+            if ( du->flags & DYLIB_USE_WEAK_LINK )
+                printf("weak ");
+            if ( du->flags & DYLIB_USE_REEXPORT )
+                printf("re-export ");
+            if ( du->flags & DYLIB_USE_UPWARD )
+                printf("upward ");
+            if ( du->flags & DYLIB_USE_DELAYED_INIT )
+                printf("delay-init ");
+            printf("\n");
+        }
+        else {
+            printf("   time stamp %u ", dl->dylib.timestamp);
+            t = dl->dylib.timestamp;
+            printf("%s", ctime(&t));
+        }
 	printf("      current version ");
 	if(dl->dylib.current_version == 0xffffffff)
 	    printf("n/a\n");
@@ -3962,6 +4109,8 @@ uint64_t object_size)
 	    printf("      cmd LC_CODE_SIGNATURE\n");
 	else if(ld->cmd == LC_SEGMENT_SPLIT_INFO)
 	    printf("      cmd LC_SEGMENT_SPLIT_INFO\n");
+	else if(ld->cmd == LC_ATOM_INFO)
+	    printf("      cmd LC_ATOM_INFO\n");
         else if(ld->cmd == LC_FUNCTION_STARTS)
 	    printf("      cmd LC_FUNCTION_STARTS\n");
         else if(ld->cmd == LC_DATA_IN_CODE)
@@ -3974,6 +4123,12 @@ uint64_t object_size)
 	    printf("      cmd LC_DYLD_EXPORTS_TRIE\n");
         else if(ld->cmd == LC_DYLD_CHAINED_FIXUPS)
 	    printf("      cmd LC_DYLD_CHAINED_FIXUPS\n");
+        else if(ld->cmd == LC_FUNCTION_VARIANTS)
+            printf("      cmd LC_FUNCTION_VARIANTS\n");
+        else if(ld->cmd == LC_FUNCTION_VARIANT_FIXUPS)
+            printf("      cmd LC_FUNCTION_VARIANT_FIXUPS\n");
+        else if(ld->cmd == LC_LAZY_LOAD_DYLIB_INFO)
+            printf("      cmd LC_LAZY_LOAD_DYLIB_INFO\n");
 	else
 	    printf("      cmd %u (?)\n", ld->cmd);
 	printf("  cmdsize %u", ld->cmdsize);
@@ -4077,6 +4232,50 @@ enum bool verbose)
 	    case PLATFORM_DRIVERKIT:
 		printf("DRIVERKIT\n");
 		break;
+	    case PLATFORM_VISIONOS:
+		printf("VISIONOS\n");
+		break;
+	    case PLATFORM_VISIONOSSIMULATOR:
+		printf("VISIONOSSIMULATOR\n");
+		break;
+	    case PLATFORM_FIRMWARE:
+		printf("FIRMWARE\n");
+		break;
+	    case PLATFORM_SEPOS:
+		printf("SEPOS\n");
+		break;
+	    case PLATFORM_MACOS_EXCLAVECORE:
+		printf("MACOS_EXCLAVECORE\n");
+		break;
+	    case PLATFORM_MACOS_EXCLAVEKIT:
+		printf("MACOS_EXCLAVEKIT\n");
+		break;
+	    case PLATFORM_IOS_EXCLAVECORE:
+		printf("IOS_EXCLAVECORE\n");
+		break;
+	    case PLATFORM_IOS_EXCLAVEKIT:
+		printf("IOS_EXCLAVEKIT\n");
+		break;
+	    case PLATFORM_TVOS_EXCLAVECORE:
+		printf("TVOS_EXCLAVECORE\n");
+		break;
+	    case PLATFORM_TVOS_EXCLAVEKIT:
+		printf("TVOS_EXCLAVEKIT\n");
+		break;
+	    case PLATFORM_WATCHOS_EXCLAVECORE:
+		printf("WATCHOS_EXCLAVECORE\n");
+		break;
+	    case PLATFORM_WATCHOS_EXCLAVEKIT:
+		printf("WATCHOS_EXCLAVEKIT\n");
+		break;
+	    case PLATFORM_VISIONOS_EXCLAVECORE:
+		printf("VISIONOS_EXCLAVECORE\n");
+		break;
+	    case PLATFORM_VISIONOS_EXCLAVEKIT:
+		printf("VISIONOS_EXCLAVEKIT\n");
+		break;
+
+
 	    default:
 	        printf("%u\n", bv->platform);
 		break;
@@ -4112,6 +4311,30 @@ enum bool verbose)
 	case TOOL_LD:
 	    printf("LD\n");
 	    break;
+	case TOOL_LLD:
+	    printf("LLD\n");
+	    break;
+        case TOOL_METAL:
+            printf("TOOL_METAL\n");
+            break;
+        case TOOL_AIRLLD:
+            printf("AIRLLD\n");
+            break;
+        case TOOL_AIRNT:
+            printf("AIRNT\n");
+            break;
+        case TOOL_AIRNT_PLUGIN:
+            printf("AIRNT_PLUGIN\n");
+            break;
+        case TOOL_AIRPACK:
+            printf("AIRPACK\n");
+            break;
+        case TOOL_GPUARCHIVER:
+            printf("GPUARCHIVER\n");
+            break;
+        case TOOL_METAL_FRAMEWORK:
+            printf("METAL_FRAMEWORK\n");
+            break;
 	default:
 	    printf("%u\n", tool);
 	    break;
@@ -4186,6 +4409,40 @@ uint64_t object_size)
 }
 
 /*
+ * print a fileset_entry_command. the struct must be aligned correctly and in
+ * host byte order.
+ */
+void
+print_fileset_entry_command(
+struct fileset_entry_command* fse,
+struct load_command *lc,
+uint64_t object_size)
+{
+    char *p;
+
+	printf("       cmd LC_FILESET_ENTRY\n");
+	printf("   cmdsize %u", fse->cmdsize);
+	if(fse->cmdsize < sizeof(struct fileset_entry_command))
+	    printf(" Incorrect size\n");
+	else
+	    printf("\n");
+	printf("    vmaddr 0x%016llx\n", fse->vmaddr);
+	printf("   fileoff %llu", fse->fileoff);
+	if(fse->fileoff > object_size)
+	    printf(" (past end of file)\n");
+	else
+	    printf("\n");
+	if(fse->entry_id.offset < fse->cmdsize){
+	    p = (char *)lc + fse->entry_id.offset;
+	    printf("  entry_id %s (offset %u)\n", p, fse->entry_id.offset);
+	}
+	else{
+	    printf("  entry_id ?(bad offset %u)\n", fse->entry_id.offset);
+	}
+	printf("  reserved %u\n", fse->reserved);
+}
+
+/*
  * print a entry_point_command.  The entry_point_command structure
  * specified must be aligned correctly and in the host byte sex.
  */
@@ -4227,6 +4484,33 @@ struct load_command *lc)
 	else{
 	    printf("         path ?(bad offset %u)\n", rpath->path.offset);
 	}
+}
+
+
+/*
+ * print an LC_TARGET_TRIPLE command.  The target_triple_command structure specified must be
+ * aligned correctly and in the host byte sex.
+ */
+void
+print_target_triple_command(
+struct target_triple_command *triple,
+struct load_command *lc)
+{
+    char *p;
+
+    printf("          cmd LC_TARGET_TRIPLE\n");
+    printf("      cmdsize %u", triple->cmdsize);
+    if(triple->cmdsize < sizeof(struct target_triple_command))
+        printf(" Incorrect size\n");
+    else
+        printf("\n");
+    if(triple->triple.offset < triple->cmdsize){
+        p = (char *)lc + triple->triple.offset;
+        printf("       triple %s (offset %u)\n", p, triple->triple.offset);
+    }
+    else{
+        printf("       triple ?(bad offset %u)\n", triple->triple.offset);
+   }
 }
 
 /*
@@ -6990,24 +7274,10 @@ enum bool verbose)
 	       cputype != CPU_TYPE_X86_64){
 		sr = (struct scattered_relocation_info *)&reloc; 
 		if(verbose){
-		    if((cputype == CPU_TYPE_MC680x0 &&
+		    if((cputype == CPU_TYPE_I386 &&
 			sr->r_type == GENERIC_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_I386 &&
-			sr->r_type == GENERIC_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_MC88000 &&
-			sr->r_type == M88K_RELOC_PAIR) ||
-		       ((cputype == CPU_TYPE_POWERPC ||
-		         cputype == CPU_TYPE_POWERPC64 ||
-		         cputype == CPU_TYPE_VEO) &&
-			sr->r_type == PPC_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_HPPA &&
-			sr->r_type == HPPA_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_SPARC &&
-			sr->r_type == SPARC_RELOC_PAIR) ||
 		       (cputype == CPU_TYPE_ARM &&
-			sr->r_type == ARM_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_I860 &&
-			sr->r_type == I860_RELOC_PAIR))
+			sr->r_type == ARM_RELOC_PAIR))
 			    printf("         ");
 		    else
 			printf("%08x ", (unsigned int)sr->r_address);
@@ -7046,19 +7316,7 @@ enum bool verbose)
 			     * for static branch prediction was predicted in
 			     * the assembly source.
 			     */
-			    if((cputype == CPU_TYPE_POWERPC64 && 
-				reloc.r_type == PPC_RELOC_VANILLA) ||
-			       cputype == CPU_TYPE_X86_64) {
-				    printf("quad   ");
-			    }
-			    else if(cputype == CPU_TYPE_POWERPC ||
-				    cputype == CPU_TYPE_POWERPC64 || 
-				    cputype == CPU_TYPE_VEO){
-				printf("long   ");
-				predicted = TRUE;
-			    }
-			    else
-				printf("?(%2d)  ", sr->r_length);
+                            printf("?(%2d)  ", sr->r_length);
 			    break;
 			default:
 			    printf("?(%2d)  ", sr->r_length);
@@ -7069,52 +7327,9 @@ enum bool verbose)
 		    print_r_type(cputype, sr->r_type, predicted);
 		    printf("True      0x%08x", (unsigned int)sr->r_value);
 		    if(previous_sectdiff == FALSE){
-			if((cputype == CPU_TYPE_MC88000 &&
-			    sr->r_type == M88K_RELOC_PAIR) ||
-			   (cputype == CPU_TYPE_SPARC &&
-			    sr->r_type == SPARC_RELOC_PAIR) ||
-			   (cputype == CPU_TYPE_ARM &&
-			    sr->r_type == ARM_RELOC_PAIR) ||
-			   (cputype == CPU_TYPE_I860 &&
-			    sr->r_type == I860_RELOC_PAIR))
+			if((cputype == CPU_TYPE_ARM &&
+			    sr->r_type == ARM_RELOC_PAIR))
 			    printf(" half = 0x%04x ",
-				   (unsigned int)sr->r_address);
-			else if(cputype == CPU_TYPE_HPPA &&
-				 sr->r_type == HPPA_RELOC_PAIR)
-			    printf(" other_part = 0x%06x ",
-				   (unsigned int)sr->r_address);
-			else if(((cputype == CPU_TYPE_POWERPC ||
-				  cputype == CPU_TYPE_POWERPC64 ||
-				  cputype == CPU_TYPE_VEO) &&
-				 sr->r_type == PPC_RELOC_PAIR)){
-			    if(previous_ppc_jbsr == FALSE)
-				printf(" half = 0x%04x ",
-				       (unsigned int)reloc.r_address);
-			    else{
-				printf(" <- other_part ");
-			    }
-			}
-		    }
-		    else if(cputype == CPU_TYPE_HPPA &&
-			    (sectdiff_r_type == HPPA_RELOC_HI21_SECTDIFF ||
-			     sectdiff_r_type == HPPA_RELOC_LO14_SECTDIFF)){
-			    printf(" other_part = 0x%06x ",
-				   (unsigned int)sr->r_address);
-		    }
-		    else if(cputype == CPU_TYPE_SPARC &&
-			    (sectdiff_r_type == SPARC_RELOC_HI22_SECTDIFF ||
-			     sectdiff_r_type == SPARC_RELOC_LO10_SECTDIFF)){
-			    printf(" other_part = 0x%06x ",
-				   (unsigned int)sr->r_address);
-		    }
-		    else if((cputype == CPU_TYPE_POWERPC ||
-			     cputype == CPU_TYPE_POWERPC64 ||
-			     cputype == CPU_TYPE_VEO) &&
-			    (sectdiff_r_type == PPC_RELOC_HI16_SECTDIFF ||
-			     sectdiff_r_type == PPC_RELOC_LO16_SECTDIFF ||
-			     sectdiff_r_type == PPC_RELOC_LO14_SECTDIFF ||
-			     sectdiff_r_type == PPC_RELOC_HA16_SECTDIFF)){
-			    printf(" other_half = 0x%04x ",
 				   (unsigned int)sr->r_address);
 		    }
 		    else if(cputype == CPU_TYPE_ARM &&
@@ -7122,49 +7337,19 @@ enum bool verbose)
 			    printf(" other_half = 0x%04x ",
 				   (unsigned int)sr->r_address);
 		    }
-		    if((cputype == CPU_TYPE_MC680x0 &&
+		    if((cputype == CPU_TYPE_I386 &&
 			(sr->r_type == GENERIC_RELOC_SECTDIFF ||
 			 sr->r_type == GENERIC_RELOC_LOCAL_SECTDIFF)) ||
-		       (cputype == CPU_TYPE_I386 &&
-			(sr->r_type == GENERIC_RELOC_SECTDIFF ||
-			 sr->r_type == GENERIC_RELOC_LOCAL_SECTDIFF)) ||
-		       (cputype == CPU_TYPE_MC88000 &&
-			sr->r_type == M88K_RELOC_SECTDIFF) ||
-		       ((cputype == CPU_TYPE_POWERPC ||
-		         cputype == CPU_TYPE_POWERPC64 ||
-		         cputype == CPU_TYPE_VEO) &&
-			(sr->r_type == PPC_RELOC_SECTDIFF ||
-			 sr->r_type == PPC_RELOC_LOCAL_SECTDIFF ||
-			 sr->r_type == PPC_RELOC_HI16_SECTDIFF ||
-			 sr->r_type == PPC_RELOC_LO16_SECTDIFF ||
-			 sr->r_type == PPC_RELOC_LO14_SECTDIFF ||
-			 sr->r_type == PPC_RELOC_HA16_SECTDIFF)) ||
-		       (cputype == CPU_TYPE_I860 &&
-			sr->r_type == I860_RELOC_SECTDIFF) ||
-		       (cputype == CPU_TYPE_HPPA &&
-			(sr->r_type == HPPA_RELOC_SECTDIFF ||
-			 sr->r_type == HPPA_RELOC_HI21_SECTDIFF ||
-			 sr->r_type == HPPA_RELOC_LO14_SECTDIFF)) ||
 		       (cputype == CPU_TYPE_ARM &&
 			(sr->r_type == ARM_RELOC_SECTDIFF ||
 			 sr->r_type == ARM_RELOC_LOCAL_SECTDIFF ||
-			 sr->r_type == ARM_RELOC_HALF_SECTDIFF)) ||
-		       (cputype == CPU_TYPE_SPARC &&
-			(sr->r_type == SPARC_RELOC_SECTDIFF ||
-			 sr->r_type == SPARC_RELOC_HI22_SECTDIFF ||
-			 sr->r_type == SPARC_RELOC_LO10_SECTDIFF))){
+			 sr->r_type == ARM_RELOC_HALF_SECTDIFF))){
 			previous_sectdiff = TRUE;
 			sectdiff_r_type = sr->r_type;
 		    }
 		    else
 			previous_sectdiff = FALSE;
-		    if(((cputype == CPU_TYPE_POWERPC ||
-		         cputype == CPU_TYPE_POWERPC64 ||
-		         cputype == CPU_TYPE_VEO) &&
-			 sr->r_type == PPC_RELOC_JBSR))
-			previous_ppc_jbsr = TRUE;
-		    else
-			previous_ppc_jbsr = FALSE;
+                    previous_ppc_jbsr = FALSE;
 		    if(cputype == CPU_TYPE_ARM &&
 		       (sr->r_type == ARM_RELOC_HALF ||
 		        sr->r_type == ARM_RELOC_HALF_SECTDIFF))
@@ -7182,20 +7367,8 @@ enum bool verbose)
 	    }
 	    else{
 		if(verbose){
-		    if((cputype == CPU_TYPE_MC88000 &&
-			reloc.r_type == M88K_RELOC_PAIR) ||
-		       ((cputype == CPU_TYPE_POWERPC ||
-		         cputype == CPU_TYPE_POWERPC64 ||
-		         cputype == CPU_TYPE_VEO) &&
-			reloc.r_type == PPC_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_HPPA &&
-			reloc.r_type == HPPA_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_SPARC &&
-			reloc.r_type == SPARC_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_ARM &&
-			reloc.r_type == ARM_RELOC_PAIR) ||
-		       (cputype == CPU_TYPE_I860 &&
-			reloc.r_type == I860_RELOC_PAIR))
+		    if((cputype == CPU_TYPE_ARM &&
+			reloc.r_type == ARM_RELOC_PAIR))
 			    printf("         ");
 		    else
 			printf("%08x ", (unsigned int)reloc.r_address);
@@ -7234,20 +7407,7 @@ enum bool verbose)
 			     * for static branch prediction was predicted in
 			     * the assembly source.
 			     */
-			    if((cputype == CPU_TYPE_POWERPC64 && 
-				reloc.r_type == PPC_RELOC_VANILLA) ||
-			       cputype == CPU_TYPE_ARM64 ||
-			       cputype == CPU_TYPE_X86_64) {
-				    printf("quad   ");
-			    }
-			    else if(cputype == CPU_TYPE_POWERPC ||
-				    cputype == CPU_TYPE_POWERPC64 ||
-				    cputype == CPU_TYPE_VEO){
-				printf("long   ");
-				predicted = TRUE;
-			    }
-			    else
-				printf("?(%2d)  ", reloc.r_length);
+                            printf("?(%2d)  ", reloc.r_length);
 			    break;
 			default:
 			    printf("?(%2d)  ", reloc.r_length);
@@ -7278,32 +7438,7 @@ enum bool verbose)
 			printf("False  ");
 			print_r_type(cputype, reloc.r_type, predicted);
 			printf("False     ");
-			if((cputype == CPU_TYPE_I860 &&
-			    reloc.r_type == I860_RELOC_PAIR) ||
-			   (cputype == CPU_TYPE_MC88000 &&
-			    reloc.r_type == M88K_RELOC_PAIR) ){
-			    printf("half = 0x%04x\n",
-				   (unsigned int)reloc.r_address);
-			}
-			else if((cputype == CPU_TYPE_HPPA &&
-				 reloc.r_type == HPPA_RELOC_PAIR) ||
-				(cputype == CPU_TYPE_SPARC &&
-				 reloc.r_type == SPARC_RELOC_PAIR)){
-			    printf(" other_part = 0x%06x\n",
-				   (unsigned int)reloc.r_address);
-			}
-			else if(((cputype == CPU_TYPE_POWERPC ||
-				  cputype == CPU_TYPE_POWERPC64 ||
-				  cputype == CPU_TYPE_VEO) &&
-				 reloc.r_type == PPC_RELOC_PAIR)){
-			    if(previous_ppc_jbsr == FALSE)
-				printf("half = 0x%04x\n",
-				       (unsigned int)reloc.r_address);
-			    else
-				printf("other_part = 0x%08x\n",
-				       (unsigned int)reloc.r_address);
-			}
-			else if(cputype == CPU_TYPE_ARM &&
+			if(cputype == CPU_TYPE_ARM &&
 				reloc.r_type == ARM_RELOC_PAIR)
 			    printf("other_half = 0x%04x\n",
 				   (unsigned int)reloc.r_address);
@@ -7332,13 +7467,7 @@ enum bool verbose)
 			    }
 			}
 		    }
-		    if(((cputype == CPU_TYPE_POWERPC ||
-		         cputype == CPU_TYPE_POWERPC64 ||
-		         cputype == CPU_TYPE_VEO) &&
-			 reloc.r_type == PPC_RELOC_JBSR))
-			previous_ppc_jbsr = TRUE;
-		    else
-			previous_ppc_jbsr = FALSE;
+                    previous_ppc_jbsr = FALSE;
 		    if(cputype == CPU_TYPE_ARM &&
 		       (reloc.r_type == ARM_RELOC_HALF ||
 		        reloc.r_type == ARM_RELOC_HALF_SECTDIFF))
@@ -7362,36 +7491,10 @@ static char *generic_r_types[] = {
     "  6 (?) ", "  7 (?) ", "  8 (?) ", "  9 (?) ", " 10 (?) ", " 11 (?) ",
     " 12 (?) ", " 13 (?) ", " 14 (?) ", " 15 (?) "
 };
-static char *m88k_r_types[] = {
-    "VANILLA ", "PAIR    ", "PC16    ", "PC26    ", "HI16    ", "LO16    ",
-    "SECTDIF ", "PBLAPTR ", "  8 (?) ", "  9 (?) ", " 10 (?) ", " 11 (?) ",
-    " 12 (?) ", " 13 (?) ", " 14 (?) ", " 15 (?) "
-};
-static char *i860_r_types[] = {
-    "VANILLA ", "PAIR    ", "HIGH    ", "LOW0    ", "LOW1    ", "LOW2    ",
-    "LOW3    ", "LOW4    ", "SPLIT0  ", "SPLIT1  ", "SPLIT2  ", "HIGHADJ ",
-    "BRADDR  ", "SECTDIF ", " 14 (?) ", " 15 (?) "
-};
-static char *ppc_r_types[] = {
-    "VANILLA ", "PAIR    ", "BR14",     "BR24    ", "HI16    ", "LO16    ",
-    "HA16    ", "LO14    ", "SECTDIF ", "PBLAPTR ", "HI16DIF ", "LO16DIF ",
-    "HA16DIF ", "JBSR    ", "LO14DIF ", "LOCSDIF "
-};
 static char *x86_64_r_types[] = {
     "UNSIGND ", "SIGNED  ", "BRANCH  ", "GOT_LD  ", "GOT     ", "SUB     ",
     "SIGNED1 ", "SIGNED2 ", "SIGNED4 ", "TLV     ", " 10 (?) ", " 11 (?) ",
     " 12 (?) ", " 13 (?) ", " 14 (?) ", " 15 (?) "
-};
-static char *hppa_r_types[] = {
-	"VANILLA ", "PAIR    ", "HI21    ", "LO14    ", "BR17    ",
-	"BL17    ", "JBSR    ", "SECTDIF ", "HI21DIF ", "LO14DIF ",
-	"PBLAPTR ", " 11 (?) ", " 12 (?) ", " 13 (?) ", " 14 (?) ", " 15 (?) "
-};
-
-static char *sparc_r_types[] = {
-	"VANILLA ", "PAIR    ", "HI22    ", "LO10    ", "DISP22  ",
-	"DISP30  ", "SECTDIFF", "HI22DIFF", "LO10DIFF", "PBLAPTR ", 
-	" 10 (?) ", " 11 (?) ", " 12 (?) ", " 13 (?) ", " 14 (?) ", " 15 (?) "
 };
 
 static char *arm_r_types[] = {
@@ -7407,6 +7510,7 @@ static char *arm64_r_types[] = {
         "AUTH    ",
 	" 12 (?) ", " 13 (?) ", " 14 (?) ", " 15 (?) "
 };
+
 
 static
 void
@@ -7427,29 +7531,6 @@ enum bool predicted)
 	case CPU_TYPE_X86_64:
 		printf("%s", x86_64_r_types[r_type]);
 		break;
-	case CPU_TYPE_MC88000:
-	    printf("%s", m88k_r_types[r_type]);
-	    break;
-	case CPU_TYPE_I860:
-	    printf("%s", i860_r_types[r_type]);
-	    break;
-	case CPU_TYPE_POWERPC:
-	case CPU_TYPE_POWERPC64:
-	case CPU_TYPE_VEO:
-	    printf("%s", ppc_r_types[r_type]);
-	    if(r_type == PPC_RELOC_BR14){
-		if(predicted == TRUE)
-		    printf("+/- ");
-		else
-		    printf("    ");
-	    }
-	    break;
-	case CPU_TYPE_HPPA:
-	    printf("%s", hppa_r_types[r_type]);
-	    break;
-	case CPU_TYPE_SPARC:
-	    printf("%s", sparc_r_types[r_type]);
-	    break;
 	case CPU_TYPE_ARM:
 	    printf("%s", arm_r_types[r_type]);
 	    break;
@@ -7495,6 +7576,10 @@ enum bool verbose)
 	else
 	    printf("module index symbol index\n");
 	for(i = 0; i < ntocs; i++){
+            if((char *)(tocs + i) > object_addr + object_size){
+                printf("table of contents beyond the end of the file\n");
+                return;
+            }
 	    if(verbose){
 		if(tocs[i].module_index > nmods)
 		    printf("%-16u (past the end of the module table) ",
@@ -8298,9 +8383,9 @@ enum bool print_addresses)
 	for(i = 0; i < sect_size ; i++){
 	    if(print_addresses == TRUE){
 	        if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx  ", sect_addr + i);
+		    printf("%016llx  ", sect_addr + i + addr_slide);
 		else
-		    printf("%08x  ", (unsigned int)(sect_addr + i));
+		    printf("%08x  ", (unsigned int)(sect_addr+i+addr_slide));
 	    }
 
 	    for( ; i < sect_size && sect[i] != '\0'; i++)
@@ -8370,9 +8455,9 @@ enum bool print_addresses)
 	for(i = 0; i < sect_size ; i += sizeof(float)){
 	    if(print_addresses == TRUE){
 	        if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx  ", sect_addr + i);
+		    printf("%016llx  ", sect_addr + i + addr_slide);
 		else
-		    printf("%08x  ", (unsigned int)(sect_addr + i));
+		    printf("%08x  ", (unsigned int)(sect_addr+i+addr_slide));
 	    }
 	    memcpy((char *)&f, sect + i, sizeof(float));
 	    memcpy((char *)&l, sect + i, sizeof(uint32_t));
@@ -8427,9 +8512,9 @@ enum bool print_addresses)
 	for(i = 0; i < sect_size ; i += sizeof(double)){
 	    if(print_addresses == TRUE){
 	        if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx  ", sect_addr + i);
+		    printf("%016llx  ", sect_addr + i + addr_slide);
 		else
-		    printf("%08x  ", (unsigned int)(sect_addr + i));
+		    printf("%08x  ", (unsigned int)(sect_addr+i+addr_slide));
 	    }
 	    memcpy((char *)&d, sect + i, sizeof(double));
 	    memcpy((char *)&l0, sect + i, sizeof(uint32_t));
@@ -8497,9 +8582,9 @@ enum bool print_addresses)
 	for(i = 0; i < sect_size ; i += 4 * sizeof(uint32_t)){
 	    if(print_addresses == TRUE){
 	        if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx  ", sect_addr + i);
+		    printf("%016llx  ", sect_addr + i + addr_slide);
 		else
-		    printf("%08x  ", (unsigned int)(sect_addr + i));
+		    printf("%08x  ", (unsigned int)(sect_addr+i+addr_slide));
 	    }
 	    memcpy((char *)&l0, sect + i, sizeof(uint32_t));
 	    memcpy((char *)&l1, sect + i + sizeof(uint32_t),
@@ -8746,9 +8831,9 @@ enum bool print_addresses)
 	for(i = 0; i < sect_size ; i += lp_size){
 	    if(print_addresses == TRUE){
 	        if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx  ", sect_addr + i);
+		    printf("%016llx  ", sect_addr + i + addr_slide);
 		else
-		    printf("%08x  ", (unsigned int)(sect_addr + i));
+		    printf("%08x  ", (unsigned int)(sect_addr+i+addr_slide));
 	    }
 	    if(cputype & CPU_ARCH_ABI64){
 		lp = (uint64_t)*((uint64_t *)(sect + i));
@@ -8942,9 +9027,9 @@ enum bool verbose)
 
 	for(i = 0 ; i < sect_size; i += stride){
 	    if(cputype & CPU_ARCH_ABI64)
-		printf("0x%016llx ", sect_addr + i * stride);
+		printf("0x%016llx ", sect_addr + i * stride + addr_slide);
 	    else
-		printf("0x%08x ",(uint32_t)(sect_addr + i * stride));
+		printf("0x%08x ",(uint32_t)(sect_addr + i * stride+addr_slide));
 
 	    if(cputype & CPU_ARCH_ABI64)
 		memcpy(&q, sect + i, stride);
@@ -9402,7 +9487,8 @@ cpu_type_t cputype,
 enum byte_sex object_byte_sex,
 char *sect,
 uint64_t size,
-uint64_t addr)
+uint64_t addr,
+enum bool Vflag)
 {
     enum byte_sex host_byte_sex;
     enum bool swapped;
@@ -9411,62 +9497,107 @@ uint64_t addr)
     unsigned short short_word;
     unsigned char byte_word;
 
-	host_byte_sex = get_host_byte_sex();
-	swapped = host_byte_sex != object_byte_sex;
-
-	if(cputype == CPU_TYPE_I386 ||
-	   cputype == CPU_TYPE_X86_64){
-	    for(i = 0 ; i < size ; i += j , addr += j){
-		if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx\t", addr);
-		else
-		    printf("%08x\t", (uint32_t)addr);
+	/*
+	 * When invoked with the -V flag, print the section contents in a
+	 * manner similar to hexdump -C, with a column of ASCII characters
+	 * following the hexidecimal bytes.
+	 */
+	if (Vflag) {
+	    for (i = 0; i < size; i +=j, addr += j) {
+		printf("%08llx  ", addr + addr_slide);
 		for(j = 0;
 		    j < 16 * sizeof(char) && i + j < size;
 		    j += sizeof(char)){
 		    byte_word = *(sect + i + j);
-		    printf("%02x ", (unsigned int)byte_word);
+		    printf("%02x", (unsigned int)byte_word);
+		    if ((j+1) % 8)
+			printf(" ");
+		    else
+			printf("  ");
 		}
+		for (k = j; k < 16; ++k) {
+		    printf("  ");
+		    if ((k+1) % 8)
+			printf(" ");
+		    else
+			printf("  ");
+		}
+		printf("|");
+		for(j = 0;
+		    j < 16 * sizeof(char) && i + j < size;
+		    j += sizeof(char)){
+		    byte_word = *(sect + i + j);
+		    if (isprint(byte_word))
+			printf("%c", byte_word);
+		    else
+			printf(".");
+		}
+		printf("|");
 		printf("\n");
 	    }
 	}
-	else if(cputype == CPU_TYPE_MC680x0){
-	    for(i = 0 ; i < size ; i += j , addr += j){
-		printf("%08x ", (unsigned int)addr);
-		for(j = 0;
-		    j < 8 * sizeof(short) && i + j < size;
-		    j += sizeof(short)){
-		    memcpy(&short_word, sect + i + j, sizeof(short));
-		    if(swapped)
-			short_word = SWAP_SHORT(short_word);
-		    printf("%04x ", (unsigned int)short_word);
-		}
-		printf("\n");
-	    }
-	}
-	else{
-	    for(i = 0 ; i < size ; i += j , addr += j){
-		if(cputype & CPU_ARCH_ABI64)
-		    printf("%016llx\t", addr);
-		else
-		    printf("%08x\t", (uint32_t)addr);
-		for(j = 0;
-		    j < 4 * sizeof(int32_t) && i + j < size;
-		    j += sizeof(int32_t)){
-		    if(i + j + sizeof(int32_t) <= size){
-			memcpy(&long_word, sect + i + j, sizeof(int32_t));
-			if(swapped)
-			    long_word = SWAP_INT(long_word);
-			printf("%08x ", (unsigned int)long_word);
+	/*
+	 * And when not using the -V flag, fall back to historical behavior
+	 * based upon the cputype.
+	 */
+	else {
+	    host_byte_sex = get_host_byte_sex();
+	    swapped = host_byte_sex != object_byte_sex;
+
+	    if(cputype == CPU_TYPE_I386 ||
+	       cputype == CPU_TYPE_X86_64){
+		for(i = 0 ; i < size ; i += j , addr += j){
+		    if(cputype & CPU_ARCH_ABI64)
+			printf("%016llx\t", addr + addr_slide);
+		    else
+			printf("%08x\t", (uint32_t)(addr + addr_slide));
+		    for(j = 0;
+			j < 16 * sizeof(char) && i + j < size;
+			j += sizeof(char)){
+			byte_word = *(sect + i + j);
+			printf("%02x ", (unsigned int)byte_word);
 		    }
-		    else{
-			for(k = 0; i + j + k < size; k++){
-			    byte_word = *(sect + i + j + k);
-			    printf("%02x ", (unsigned int)byte_word);
+		    printf("\n");
+		}
+	    }
+	    else if(cputype == CPU_TYPE_MC680x0){
+		for(i = 0 ; i < size ; i += j , addr += j){
+		    printf("%08x ", (unsigned int)(addr + addr_slide));
+		    for(j = 0;
+			j < 8 * sizeof(short) && i + j < size;
+			j += sizeof(short)){
+			memcpy(&short_word, sect + i + j, sizeof(short));
+			if(swapped)
+			    short_word = SWAP_SHORT(short_word);
+			printf("%04x ", (unsigned int)short_word);
+		    }
+		    printf("\n");
+		}
+	    }
+	    else{
+		for(i = 0 ; i < size ; i += j , addr += j){
+		    if(cputype & CPU_ARCH_ABI64)
+			printf("%016llx\t", addr + addr_slide);
+		    else
+			printf("%08x\t", (uint32_t)(addr + addr_slide));
+		    for(j = 0;
+			j < 4 * sizeof(int32_t) && i + j < size;
+			j += sizeof(int32_t)){
+			if(i + j + sizeof(int32_t) <= size){
+			    memcpy(&long_word, sect + i + j, sizeof(int32_t));
+			    if(swapped)
+				long_word = SWAP_INT(long_word);
+			    printf("%08x ", (unsigned int)long_word);
+			}
+			else{
+			    for(k = 0; i + j + k < size; k++){
+				byte_word = *(sect + i + j + k);
+				printf("%02x ", (unsigned int)byte_word);
+			    }
 			}
 		    }
+		    printf("\n");
 		}
-		printf("\n");
 	    }
 	}
 }
